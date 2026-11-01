@@ -1,0 +1,23 @@
+import { createDemoSession } from './shared/demo';
+import { emptySnapshot, type DesktopAPI, type Snapshot } from './shared/types';
+
+// Browser preview deliberately has no credentials, network providers or disk persistence.
+let preview = emptySnapshot();
+const listeners = new Set<(snapshot: Snapshot) => void>();
+const emit = () => listeners.forEach(callback => callback({ ...preview }));
+const desktopOnly = async (): Promise<never> => { throw new Error('此功能需要桌面版。请运行 npm run dev 启动 Electron。'); };
+const browserAPI: DesktopAPI = {
+  snapshot: async () => preview,
+  onSnapshot: callback => { listeners.add(callback); return () => listeners.delete(callback); },
+  demo: async () => {
+    const session = createDemoSession();
+    preview = { ...preview, session, history: [{ id: session.id, title: session.title, startedAt: session.startedAt, endedAt: session.endedAt, answerCount: 1, demo: true }] };
+    emit();
+  },
+  saveSettings: desktopOnly, newSession: desktopOnly, endSession: desktopOnly, openSession: async () => {}, deleteSession: desktopOnly,
+  exportSession: desktopOnly, importResume: desktopOnly, answer: desktopOnly, cancelAnswer: async () => {},
+  startAudio: desktopOnly, stopAudio: async () => {}, sendAudio: () => {}, captureScreen: desktopOnly,
+  toggleOverlay: desktopOnly, showMain: async () => {}, dismissNotice: async () => {}, onAnswerShortcut: () => () => {},
+};
+export const api = window.desktop ?? browserAPI;
+export const isDesktop = !!window.desktop;
