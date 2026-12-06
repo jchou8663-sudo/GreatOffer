@@ -75,6 +75,15 @@ describe('streaming answer protocol', () => {
 });
 
 describe('local persistence and validation', () => {
+  it('defaults to Nova-3 Mandarin and respects saved transcription settings on restart', async () => {
+    const fresh = await store();
+    expect(fresh.settings).toMatchObject({ asrModel: 'nova-3', asrLanguage: 'zh-CN' });
+    await fresh.saveSettings({ ...fresh.settings, asrModel: 'nova-2', asrLanguage: 'en-US' });
+
+    const reopened = new Store(fresh.directory, fresh.codec);
+    await reopened.init();
+    expect(reopened.settings).toMatchObject({ asrModel: 'nova-2', asrLanguage: 'en-US' });
+  });
   it('round-trips encrypted secrets, preserves omitted keys and explicitly removes keys', async () => {
     const s = await store();
     await s.saveSettings({ ...DEFAULT_SETTINGS, llmApiKey: 'very-private-key', asrApiKey: 'asr-private-key' });
@@ -142,7 +151,7 @@ describe('session lifecycle', () => {
 });
 
 describe('audio protocol', () => {
-  it('sends 16 kHz PCM with authentication and drains finalized text on stop', async () => {
+  it.each(['zh-CN', 'multi'])('streams 16 kHz PCM with Nova-3 in %s and drains final text on stop', async language => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening');
     cleanups.push(() => new Promise<void>(resolve => { server.clients.forEach(c => c.terminate()); server.close(() => resolve()); }));
     let auth: string | undefined; let params: URLSearchParams | undefined; let receivedBytes = 0;
@@ -157,8 +166,10 @@ describe('audio protocol', () => {
     });
     const results: string[] = []; const errors: string[] = [];
     const connection = new DeepgramConnection(r => results.push(r.text), e => errors.push(e), `ws://127.0.0.1:${(server.address() as { port: number }).port}`);
-    await connection.start('test-token', 'nova-2', 'zh-CN');
+    await connection.start('test-token', DEFAULT_SETTINGS.asrModel, language);
     connection.send(new ArrayBuffer(3200)); await connection.stop();
+    expect(params!.get('model')).toBe('nova-3');
+    expect(params!.get('language')).toBe(language);
     expect(auth).toBe('Token test-token'); expect(params!.get('sample_rate')).toBe('16000'); expect(params!.get('encoding')).toBe('linear16');
     expect(receivedBytes).toBe(3200); expect(results).toContain('尾部文字'); expect(errors).toEqual([]);
   });

@@ -19,6 +19,11 @@ test('preview has honest empty states and a functional demonstration', async ({ 
 test('settings validate endpoints and keep preview credentials off storage', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /服务与设置/ }).click();
+  await expect(page.getByLabel('转写模型')).toHaveValue('nova-3');
+  const language = page.getByLabel('识别语言');
+  await expect(language).toHaveValue('zh-CN');
+  await language.selectOption('multi');
+  await expect(language).toHaveValue('multi');
   await page.getByLabel('API 服务地址').fill('http://untrusted.example/v1');
   await page.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(page.getByText(/服务地址须使用 HTTPS/)).toBeVisible();

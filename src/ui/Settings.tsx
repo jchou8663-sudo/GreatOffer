@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Check, FileUp, KeyRound, LockKeyhole, Save, Server, Volume2 } from 'lucide-react';
 import { api } from '../api';
 import { settingsSchema } from '../shared/validation';
-import type { SettingsInput, Snapshot } from '../shared/types';
+import { DEFAULT_SETTINGS, type SettingsInput, type Snapshot } from '../shared/types';
 import styles from './App.module.css';
 
 export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: Snapshot; contextOnly: boolean; onError: (error: unknown) => void; onSaved: () => void }) {
@@ -51,7 +51,22 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
         {state.settings.llmKeySet && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm} onChange={e => { setClearLlm(e.target.checked); setSaved(false); }} />保存时移除现有模型密钥</label>}
       </section>
       <section className={styles.formSection}><div className={styles.sectionHeading}><div><h2><Volume2 size={18} />实时语音转写</h2><p>Deepgram 流式识别，分别处理系统声音和麦克风。</p></div><span className={state.settings.asrKeySet ? styles.statusReady : styles.statusNeutral}>{state.settings.asrKeySet ? '密钥已配置' : '待配置'}</span></div>
-        <div className={styles.formGrid}><div><label htmlFor="asr-model">转写模型</label><input id="asr-model" required value={form.asrModel} maxLength={80} onChange={e => update('asrModel', e.target.value)} /><small>中文默认 nova-2；模型与语言需由服务商支持。</small></div><div><label htmlFor="asr-language">识别语言</label><select id="asr-language" value={form.asrLanguage} onChange={e => update('asrLanguage', e.target.value)}><option value="zh-CN">中文普通话</option><option value="en-US">英语</option><option value="multi">多语言（需模型支持）</option></select></div></div>
+        <div className={styles.formGrid}>
+          <div>
+            <label htmlFor="asr-model">转写模型</label>
+            <input id="asr-model" required value={form.asrModel} maxLength={80} onChange={e => update('asrModel', e.target.value)} />
+            <small>默认模型为 {DEFAULT_SETTINGS.asrModel}。</small>
+          </div>
+          <div>
+            <label htmlFor="asr-language">识别语言</label>
+            <select id="asr-language" value={form.asrLanguage} onChange={e => update('asrLanguage', e.target.value)}>
+              <option value="zh-CN">中文普通话</option>
+              <option value="en-US">英语</option>
+              <option value="multi">多语言（需模型支持）</option>
+            </select>
+            <small>默认识别中文普通话。使用 Nova-3 转写中英混说时可选「多语言」。</small>
+          </div>
+        </div>
         <label htmlFor="asr-key">Deepgram API 密钥</label><div className={styles.keyInput}><KeyRound size={16} /><input id="asr-key" type="password" autoComplete="new-password" maxLength={4096} value={asrKey} onChange={e => { setAsrKey(e.target.value); setClearAsr(false); setSaved(false); }} placeholder={state.settings.asrKeySet ? '已配置，留空保留现有密钥' : '输入 Deepgram API Key'} /></div>
         {state.settings.asrKeySet && <label className={styles.checkLabel}><input type="checkbox" checked={clearAsr} onChange={e => { setClearAsr(e.target.checked); setSaved(false); }} />保存时移除现有转写密钥</label>}
       </section>

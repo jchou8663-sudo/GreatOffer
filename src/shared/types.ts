@@ -58,7 +58,7 @@ export interface DesktopAPI {
 }
 export const DEFAULT_SETTINGS: Settings = {
   baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini',
-  asrModel: 'nova-2', asrLanguage: 'zh-CN', answerLanguage: 'zh',
+  asrModel: 'nova-3', asrLanguage: 'zh-CN', answerLanguage: 'zh',
   autoAnswer: false, resume: '', jobDescription: '', llmKeySet: false, asrKeySet: false,
 };
 export const emptySnapshot = (): Snapshot => ({
