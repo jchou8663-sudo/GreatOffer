@@ -2,7 +2,7 @@ import { test, expect, _electron as electron } from '@playwright/test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { pdfFixture } from '../pdf-fixture';
 
@@ -10,15 +10,21 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
   test.skip(process.platform === 'linux' && !process.env.DISPLAY, 'Linux 桌面测试需要 DISPLAY 或 xvfb-run');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'interview-desktop-'));
   const requests: any[] = [];
+  const keywords = '业务唯一键 · 去重 · 唯一约束';
+  const opening = '我会先定义业务唯一键。';
+  const closing = '数据库唯一约束是最终防线。';
+  const frame = (content: string) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+  const done = 'data: [DONE]\n\n';
+  let first: ServerResponse | undefined;
   const server = createServer(async (req, res) => {
     let text = ''; for await (const chunk of req) text += chunk;
     requests.push(JSON.parse(text));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    for (const chunk of ['先定义业务唯一键。', '\n\n数据库唯一约束是最终防线。']) {
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
-      await new Promise(resolve => setTimeout(resolve, 60));
-    }
-    res.end('data: [DONE]\n\n');
+    // 两个窗口都确认上一个阶段后，测试才发送下一段。第二题保留无关键词的响应。
+    if (requests.length === 1) {
+      first = res;
+      res.write(frame(keywords));
+    } else res.end(frame(closing) + done);
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -74,13 +80,28 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     await page.getByRole('button', { name: '练习工作台', exact: true }).click();
     await page.getByLabel('输入面试问题').fill('如何实现幂等性？');
     await page.getByRole('button', { name: /生成回答/ }).click();
-    await expect(page.getByText('数据库唯一约束是最终防线。', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /生成回答/ })).toBeVisible();
-    expect(requests[0].messages[1].content).toContain('我负责订单服务');
     await page.getByRole('button', { name: '悬浮窗', exact: true }).click();
     await expect.poll(() => app.windows().length).toBe(2);
     const overlay = app.windows().find(window => window !== page)!;
-    await expect(overlay.getByText('数据库唯一约束是最终防线。', { exact: true })).toBeVisible();
+    for (const view of [page, overlay]) {
+      await expect(view.getByLabel('回答关键词')).toHaveText(keywords);
+      await expect(view.getByLabel('回答关键词')).toBeVisible();
+      await expect(view.getByText(opening)).toHaveCount(0);
+    }
+    await page.screenshot({ path: 'test-results/desktop-keywords.png' });
+    first!.write(frame('\n\n' + opening));
+    for (const view of [page, overlay]) {
+      await expect(view.getByText(opening, { exact: true })).toBeVisible();
+      await expect(view.getByLabel('回答关键词')).toHaveText(keywords);
+    }
+    first!.end(frame('\n\n' + closing) + done);
+    await expect(page.getByRole('button', { name: /生成回答/ })).toBeVisible();
+    for (const view of [page, overlay]) {
+      await expect(view.getByText(closing, { exact: true })).toBeVisible();
+      await expect(view.getByText(keywords)).toHaveCount(1);
+    }
+    expect(requests).toHaveLength(1);
+    expect(requests[0].messages[1].content).toContain('我负责订单服务');
     await overlay.screenshot({ path: 'test-results/desktop-overlay.png' });
     await overlay.getByRole('button', { name: '隐藏悬浮窗' }).click();
     await page.getByRole('button', { name: '截图提问', exact: true }).click();
@@ -89,12 +110,16 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     await page.getByRole('button', { name: /生成回答/ }).click();
     await expect.poll(() => requests.length).toBe(2);
     await expect.poll(() => page.evaluate(async () => (await window.desktop!.snapshot()).session?.answers.at(-1)?.status)).toBe('complete');
+    await expect(page.getByText(closing, { exact: true })).toBeVisible();
+    await expect(page.getByLabel('回答关键词')).toHaveCount(0);
     expect(requests[1].messages.at(-1).content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     const exportFile = path.join(directory, 'export.md');
     await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: file })) as any; }, exportFile);
     await page.getByRole('button', { name: '导出当前会话' }).click();
     await expect(page.getByText('会话已导出', { exact: true })).toBeVisible();
-    const exported = await readFile(exportFile, 'utf8'); expect(exported).toContain('数据库唯一约束'); expect(exported).not.toContain('base64');
+    const exported = await readFile(exportFile, 'utf8');
+    expect(exported).toContain([keywords, opening, closing].join('\n\n'));
+    expect(exported).not.toContain('base64');
     await page.screenshot({ path: 'test-results/desktop-workspace.png' });
     await page.getByRole('button', { name: '结束会话', exact: true }).click();
     await expect(page.getByText('已结束', { exact: true })).toBeVisible();
@@ -104,6 +129,11 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     app = await electron.launch({ args, env }); page = await app.firstWindow();
     await page.getByRole('button', { name: '会话记录', exact: true }).click();
     await expect(page.getByRole('heading', { name: '如何实现幂等性？', exact: true })).toBeVisible();
+    await page.getByRole('heading', { name: '如何实现幂等性？', exact: true }).click();
+    await page.getByRole('tab', { name: '问题 01' }).click();
+    await expect(page.getByLabel('回答关键词')).toHaveText(keywords);
+    await expect(page.getByText(opening, { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '会话记录', exact: true }).click();
     await page.getByRole('button', { name: /删除会话 如何实现幂等性/ }).click();
     await page.getByRole('button', { name: '确认删除', exact: true }).click();
     await expect(page.getByRole('heading', { name: '还没有会话记录' })).toBeVisible();

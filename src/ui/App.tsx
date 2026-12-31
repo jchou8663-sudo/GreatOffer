@@ -6,7 +6,7 @@ import { SessionLatency, AnswerLatency } from './Latency';
 import { TranscriptPanel } from './TranscriptPanel';
 import { applyUpdate } from '../shared/updates';
 import { emptySnapshot, type StateUpdate, type Snapshot, type Answer } from '../shared/types';
-import { Markdown } from './Markdown';
+import { AnswerText } from './Markdown';
 import { SettingsPage } from './Settings';
 import styles from './App.module.css';
 
@@ -99,7 +99,7 @@ export function App() {
 
   if (isOverlay) return <div className={styles.overlay}>
     <header className={styles.overlayHeader}><span><AudioLines size={18} />参考回答</span><div><button aria-label="返回工作台" onClick={() => void api.showMain().catch(onError)}><Maximize2 size={15} /></button><button aria-label="隐藏悬浮窗" onClick={() => void api.toggleOverlay().catch(onError)}><X size={17} /></button></div></header>
-    <div className={styles.overlayBody}>{latest ? <><span className={styles.eyebrow}>{generating ? '正在生成' : state.session?.demo ? '演示内容' : '回答参考'}</span><h2>{latest.question}</h2><Markdown text={latest.text || (generating ? '正在组织回答…' : '未生成内容')} />{latest.error && <p role="alert" className={styles.fieldError}>{latest.error}</p>}</> : <div className={styles.emptyCompact}><Sparkles size={25} /><h2>留一点空间给思考</h2><p>在工作台提问后，参考回答会同步到这里。</p></div>}</div>
+    <div className={styles.overlayBody}>{latest ? <><span className={styles.eyebrow}>{generating ? '正在生成' : state.session?.demo ? '演示内容' : '回答参考'}</span><h2>{latest.question}</h2><AnswerText text={latest.text} streaming={generating} />{latest.error && <p role="alert" className={styles.fieldError}>{latest.error}</p>}</> : <div className={styles.emptyCompact}><Sparkles size={25} /><h2>留一点空间给思考</h2><p>在工作台提问后，参考回答会同步到这里。</p></div>}</div>
     {(error || state.notice || (state.captureMode && state.audioErrors[preferredSource])) &&
       <p role="alert" className={styles.fieldError}>{error || state.notice || (state.captureMode && state.audioErrors[preferredSource])}</p>}
     <footer className={styles.overlayFooter}><span><i className={recording ? styles.liveDot : styles.dot} />{!state.captureMode ? '未采集' : (['system', 'mic'] as const)
@@ -197,10 +197,11 @@ function AnswerPanel({ answers, demo, onCopy, onError, onRetry }: { onRetry?: (a
       {answer && onRetry && !answer.hasImage && <button className={styles.textButton} onClick={() => onRetry(answer)}><RotateCcw size={13} />重新生成</button>}
       {answer && <button className={styles.iconButton} aria-label="复制回答" disabled={!answer.text} onClick={() => void onCopy(answer.text).catch(onError)}><Copy size={15} /></button>}</div></header>
     {answers.length > 1 && <div className={styles.answerTabs} role="tablist" aria-label="历史回答">{answers.map((item, index) => <button key={item.id} role="tab" aria-selected={item.id === answer?.id} className={item.id === answer?.id ? styles.tabActive : ''} onClick={() => { setSelectedId(item.id); pinned.current = true; }}>问题 {String(index + 1).padStart(2, '0')}</button>)}</div>}
-    <div className={styles.answerScroll} ref={scroller} onScroll={() => { const node = scroller.current!; pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 90; }}>
+    <div key={answer?.id} className={styles.answerScroll} ref={scroller} onScroll={() => { const node = scroller.current!; pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 90; }}>
       {answer ? <><div className={styles.questionHeading}><span className={styles.eyebrow}>QUESTION {String(answers.indexOf(answer) + 1).padStart(2, '0')}</span><h3>{answer.question}</h3></div>{answer.metrics && <AnswerLatency metrics={answer.metrics} />}
       {answer.hasImage && onRetry && <p className={styles.smallNote}>截图未保存，如需重试请重新截图。</p>}
-      <Markdown text={answer.text || (answer.status === 'streaming' ? '正在组织回答…' : '')} />{answer.status === 'streaming' && <div className={styles.generating} role="status"><span className={styles.liveDot} />正在生成</div>}{answer.status === 'cancelled' && <p className={styles.smallNote}>生成已停止，以上内容已保留。</p>}{answer.error && <p className={styles.fieldError} role="alert">{answer.error}</p>}</> : <div className={styles.emptyAnswer}><span className={styles.answerGlyph}>a<span>✳</span></span><h3>思路，在这里展开</h3><p>一个清晰的结论，几个关键点，<br />再加上属于你的项目经历。</p><div className={styles.answerOutline}><span>01 <strong>先说结论</strong></span><span>02 <strong>展开思路</strong></span><span>03 <strong>结合经历</strong></span></div><span className={styles.emptyHint}>回答会随着生成逐步显示</span></div>}
+      <AnswerText text={answer.text} streaming={answer.status === 'streaming'} />
+      {answer.status === 'streaming' && <div className={styles.generating} role="status"><span className={styles.liveDot} />正在生成</div>}{answer.status === 'cancelled' && <p className={styles.smallNote}>生成已停止，以上内容已保留。</p>}{answer.error && <p className={styles.fieldError} role="alert">{answer.error}</p>}</> : <div className={styles.emptyAnswer}><span className={styles.answerGlyph}>a<span>✳</span></span><h3>思路，在这里展开</h3><p>先看关键词，<br />再读可以直接说出口的回答。</p><span className={styles.emptyHint}>回答会随着生成逐步显示</span></div>}
     </div>
   </section>;
 }

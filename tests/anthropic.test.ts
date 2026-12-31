@@ -50,7 +50,8 @@ describe('智谱 Anthropic Messages', () => {
     const body = await req.json();
     expect(body).toMatchObject({ model: 'glm-5.2', stream: true });
     expect(body.max_tokens).toBeGreaterThan(0);
-    expect(JSON.stringify(body.system)).toContain('面试');
+    expect(body.system).toContain('面试');
+    expect(body.system).toMatch(/第一行.*关键词.* · .*\n.*口语化回答/);
     expect(body.messages).not.toContainEqual(expect.objectContaining({ role: 'system' }));
     expect(JSON.stringify(body.messages)).toContain('如何设计索引？');
     expect(JSON.stringify(body)).not.toContain('fake-token');
@@ -116,6 +117,8 @@ describe('智谱 Anthropic Messages', () => {
     expect(req.url).toBe(`${url}/v1/messages`);
     const body = await req.json();
     expect(body.model).toBe('glm-5.1-air');
+    expect(body.messages).toEqual([{ role: 'user', content: '连接测试，请只回复 OK' }]);
+    expect(body.system).toBeUndefined();
     expect(JSON.stringify(body)).not.toMatch(/私有简历|私有岗位/);
   });
 });

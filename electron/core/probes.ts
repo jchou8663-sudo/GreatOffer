@@ -21,6 +21,6 @@ export async function probeService(store: Store, kind: 'asr' | 'llm', endpoint?:
   await streamAnswer({ ...settings, resume: '', jobDescription: '' }, keys.llm,
     { id: '', title: '', startedAt: start, answers: [], transcripts: [] },
     { question: '连接测试，请只回复 OK' }, AbortSignal.timeout(15000),
-    () => { first ??= Date.now() - start; });
+    () => { first ??= Date.now() - start; }, 'probe');
   return first ?? (Date.now() - start);
 }

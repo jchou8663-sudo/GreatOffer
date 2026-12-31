@@ -50,6 +50,7 @@ describe('streaming answer protocol', () => {
     let answer = '';
     await streamAnswer({ ...DEFAULT_SETTINGS, baseUrl: `http://127.0.0.1:${address.port}/v1`, resume: '负责订单模块' }, 'test-key', session(), { question: '如何实现幂等性？' }, new AbortController().signal, chunk => answer += chunk);
     expect(answer).toBe('先给出结论。'); expect(authorization).toBe('Bearer test-key');
+    expect(requestBody.messages[0].content).toMatch(/第一行.*关键词.* · .*\n.*口语化回答/);
     expect(requestBody.messages[1].content).toContain('负责订单模块');
     expect(requestBody.messages.at(-1).content).toBe('如何实现幂等性？'); expect(requestBody.stream).toBe(true);
   });
@@ -68,7 +69,8 @@ describe('streaming answer protocol', () => {
   });
   it('includes images only in the current request and bounds conversation context', () => {
     const s = session(); s.transcripts = Array.from({ length: 100 }, (_, i) => ({ id: String(i), text: '很长的问题'.repeat(500), source: 'system', at: i }));
-    const messages = buildMessages(DEFAULT_SETTINGS, s, { question: '解题', image: 'data:image/jpeg;base64,YQ==' });
+    const messages = buildMessages({ ...DEFAULT_SETTINGS, answerLanguage: 'en' }, s, { question: '解题', image: 'data:image/jpeg;base64,YQ==' });
+    expect(messages[0].content).toContain('用英文');
     expect(JSON.stringify(messages)).toContain('image_url');
     expect(String(messages[1].content).length).toBeLessThan(13000);
     expect(isQuestion('怎么保证一致性')).toBe(true); expect(isQuestion('嗯嗯')).toBe(false);
