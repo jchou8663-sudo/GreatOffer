@@ -14,7 +14,23 @@ export const endpointSchema = z.string().trim().url().max(2000).refine(value => 
     (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
 }, '服务地址须使用 HTTPS；本机服务可使用 HTTP，地址中不能包含账号、参数或片段');
 const accelerator = z.string().refine(key => shortcutChoices.includes(key), '不支持此快捷键');
-export const settingsSchema = z.object({
+const profileId = z.union([z.literal('default'), z.string().uuid()]);
+export const profileRefSchema = z.object({
+  profileId, profileName: z.string().trim().min(1, '请填写方案名称。').max(60).regex(/^[^\r\n]+$/),
+});
+// 只提取当前方案的字段，复制方案和绑定会话时不带服务地址、凭据和全局设置。
+export const profileSchema = profileRefSchema.extend({
+  resume: z.string().max(30000), jobDescription: z.string().max(10000),
+  answerLanguage: z.enum(['zh', 'en']),
+  answerLength: z.enum(['short', 'standard', 'detailed']),
+  answerFocus: z.enum(['balanced', 'technical', 'engineering', 'leadership', 'business']),
+  customPrompt: z.string().max(4000),
+});
+export const profileChangeSchema = z.union([
+  z.strictObject({ type: z.literal('create'), profile: profileSchema.omit({ profileId: true }).strict() }),
+  z.strictObject({ type: z.enum(['select', 'delete']), profileId }),
+]);
+export const settingsSchema = profileSchema.extend({
   shortcuts: z.object({
     answer: accelerator, toggle: accelerator, previous: accelerator, next: accelerator, latest: accelerator,
   }).refine(keys => new Set(Object.values(keys)).size === 5, '快捷键不能重复，请选择不同的组合。').optional(),
@@ -22,8 +38,7 @@ export const settingsSchema = z.object({
   asrProvider: z.enum(['aliyun', 'deepgram']),
   asrAppKey: z.string().trim().max(256).optional(),
   asrModel: z.string().trim().min(1).max(80), asrLanguage: z.enum(['zh-CN', 'en-US', 'multi']),
-  answerLanguage: z.enum(['zh', 'en']), autoAnswer: z.boolean(),
-  resume: z.string().max(30000), jobDescription: z.string().max(10000),
+  autoAnswer: z.boolean(),
   llmApiKey: z.string().trim().max(4096).optional(), asrApiKey: z.string().trim().max(4096).optional(),
 });
 // 自动保存只接受普通偏好，任何服务地址、密钥和个人资料都不能从这个入口写入。

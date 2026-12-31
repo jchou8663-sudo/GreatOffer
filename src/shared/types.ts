@@ -1,7 +1,26 @@
 export type AudioSource = 'system' | 'mic';
 export type CaptureMode = 'system' | 'dual' | 'mic';
 export type ConnectionStatus = 'idle' | 'connecting' | 'listening' | 'error';
-export interface Settings {
+export interface ProfileRef {
+  profileId: string;
+  profileName: string;
+}
+export interface InterviewProfile extends ProfileRef {
+  resume: string;
+  jobDescription: string;
+  answerLanguage: 'zh' | 'en';
+  answerLength: 'short' | 'standard' | 'detailed';
+  answerFocus: 'balanced' | 'technical' | 'engineering' | 'leadership' | 'business';
+  customPrompt: string;
+}
+export type ProfileChange =
+  | { type: 'create'; profile: Omit<InterviewProfile, 'profileId'> }
+  | { type: 'select' | 'delete'; profileId: string };
+export const DEFAULT_PROFILE: InterviewProfile = {
+  profileId: 'default', profileName: '默认方案', resume: '', jobDescription: '',
+  answerLanguage: 'zh', answerLength: 'standard', answerFocus: 'balanced', customPrompt: '',
+};
+export interface Settings extends InterviewProfile {
   shortcuts?: import('./shortcuts').Shortcuts;
   baseUrl: string;
   model: string;
@@ -9,10 +28,7 @@ export interface Settings {
   // 只有 Deepgram 在请求中传模型和语言。阿里云通过 AppKey 选择项目。
   asrModel: string;
   asrLanguage: string;
-  answerLanguage: 'zh' | 'en';
   autoAnswer: boolean;
-  resume: string;
-  jobDescription: string;
   llmKeySet: boolean;
   asrKeySet: boolean;
 }
@@ -33,11 +49,15 @@ export interface Answer {
 }
 export interface InterviewSession {
   id: string; title: string; startedAt: number; endedAt?: number; demo?: boolean;
+  profile?: ProfileRef;
   transcripts: Transcript[]; answers: Answer[];
   favoriteIds?: string[];
 }
 export type SessionReview = Pick<InterviewSession, 'answers' | 'favoriteIds'>;
-export interface SessionSummary { id: string; title: string; startedAt: number; endedAt?: number; answerCount: number; favoriteCount?: number; demo?: boolean }
+export interface SessionSummary {
+  id: string; title: string; startedAt: number; endedAt?: number; answerCount: number;
+  favoriteCount?: number; demo?: boolean; profile?: ProfileRef;
+}
 export interface PendingQuestion {
   id: string; transcriptId?: string; confirmedAt?: number; question: string; at: number; speechEnd?: number;
   manual?: boolean; pressedAt?: number; transcriptIds?: string[];
@@ -58,6 +78,7 @@ export interface Snapshot {
   queuePaused: boolean;
   answerShortcut: boolean;
   platform: string; version: string; settings: Settings;
+  profiles: ProfileRef[];
   secretStorage: 'encrypted' | 'memory';
   session: InterviewSession | null;
   history: SessionSummary[];
@@ -81,6 +102,7 @@ export interface DesktopAPI {
   snapshot(): Promise<Snapshot>;
   onSnapshot(callback: (state: StateUpdate) => void): () => void;
   saveSettings(settings: SettingsInput): Promise<Snapshot>;
+  changeProfile(change: ProfileChange, sessionId?: string): Promise<void>;
   savePreferences(patch: Preferences): Promise<void>;
   setCloseGuard(active: boolean): void;
   onCloseRequest(callback: () => void): () => void;
@@ -127,13 +149,15 @@ export const DEEPSEEK = {
   baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash',
 } as const;
 export const DEFAULT_SETTINGS: Settings = {
+  ...DEFAULT_PROFILE,
   baseUrl: ZHIPU.baseUrl, model: ZHIPU.model,
-  asrProvider: 'aliyun', asrModel: 'nova-3', asrLanguage: 'zh-CN', answerLanguage: 'zh',
-  autoAnswer: false, resume: '', jobDescription: '', llmKeySet: false, asrKeySet: false,
+  asrProvider: 'aliyun', asrModel: 'nova-3', asrLanguage: 'zh-CN',
+  autoAnswer: false, llmKeySet: false, asrKeySet: false,
 };
 export const emptySnapshot = (): Snapshot => ({
   revision: 0, captureMode: null, audioErrors: { system: '', mic: '' }, queue: [], queuePaused: false, answerShortcut: false,
   platform: 'browser', version: '0.2.0', settings: { ...DEFAULT_SETTINGS }, secretStorage: 'memory',
+  profiles: [{ profileId: DEFAULT_PROFILE.profileId, profileName: DEFAULT_PROFILE.profileName }],
   session: null, history: [], asr: { system: 'idle', mic: 'idle' }, interim: { system: '', mic: '' },
   overlayVisible: false, overlayShortcuts: null, shortcutRegistered: false, notice: null,
 });

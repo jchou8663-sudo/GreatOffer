@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Engine } from '../electron/core/engine';
-import { Store } from '../electron/core/store';
+import { exportMarkdown, Store } from '../electron/core/store';
 import { TruncatedAnswerError, type streamAnswer } from '../electron/core/llm';
 import { applyUpdate, createPublisher } from '../src/shared/updates';
-import { DEFAULT_SETTINGS, emptySnapshot } from '../src/shared/types';
+import { DEFAULT_PROFILE, DEFAULT_SETTINGS, emptySnapshot, type Settings } from '../src/shared/types';
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -65,6 +65,74 @@ function slowFirst() {
   };
   return { requests, generate, release };
 }
+
+it('开场后固定方案，切换须匹配当前会话，取消生成与待答并隔离两场内容', async () => {
+  const { generate, requests } = slowFirst();
+  const used: Settings[] = [];
+  const { engine, session, send, ui } = await setup(async (...args) => {
+    used.push(args[0]);
+    await generate(...args);
+  });
+  await engine.saveSettings({ ...engine.state.settings, profileName: '已改名', resume: '下一场的资料' });
+  await engine.savePreferences({ answerLanguage: 'en' });
+  send('如何排查内存泄漏？');
+  send('如何复现故障？');
+  await vi.waitFor(() => expect(ui().queue).toHaveLength(1));
+  expect(used[0]).toMatchObject(DEFAULT_PROFILE);
+  await engine.answer({ question: '手工待答', enqueue: true });
+  const { profileId, ...blank } = DEFAULT_PROFILE;
+  const other = { ...blank, profileName: '新岗位', resume: '新简历', customPrompt: '新提示词' };
+  const create = { type: 'create', profile: other } as const;
+  await expect(engine.changeProfile(create)).rejects.toThrow('当前会话已变更');
+  await expect(engine.changeProfile({ type: 'select', profileId }, session.id)).rejects.toThrow('其他已保存');
+  expect(ui().queue).toHaveLength(2);
+  expect(ui().captureMode).toBe('dual');
+  await engine.changeProfile(create, session.id);
+  const next = ui().session!;
+  expect(next.id).not.toBe(session.id);
+  expect(next).toMatchObject({ profile: { profileName: '新岗位' }, transcripts: [], answers: [] });
+  expect(ui().queue).toEqual([]);
+  expect(ui().captureMode).toBeNull();
+  expect(JSON.stringify(ui().profiles)).not.toMatch(/新简历|下一场的资料|新提示词/);
+  const old = await engine.store.getSession(session.id);
+  expect(old.endedAt).toBeDefined();
+  expect(old.answers[0].status).toBe('cancelled');
+  expect(old.profile).toEqual({ profileId, profileName: '默认方案' });
+  expect(exportMarkdown(old)).toContain('面试方案：默认方案');
+  expect(JSON.stringify(old)).not.toMatch(/resume|下一场的资料|customPrompt/);
+  await expect(engine.answer({ question: '过期', sessionId: session.id })).rejects.toThrow('会话已切换');
+  await engine.answer({ question: '新问题', sessionId: next.id });
+  expect(used[1]).toMatchObject(other);
+  expect(requests).toEqual(['如何排查内存泄漏？', '新问题']);
+  await engine.endSession();
+  await engine.changeProfile({ type: 'delete', profileId: next.profile!.profileId });
+  expect(ui().settings).toMatchObject({ profileName: '已改名', resume: '下一场的资料', answerLanguage: 'en' });
+  expect(ui().history.find(s => s.id === next.id)?.profile).toEqual(next.profile);
+  await engine.openSession(session.id);
+  expect(ui().session?.profile).toEqual(old.profile);
+  expect(ui().settings.profileName).toBe('已改名');
+});
+
+it('切换时旧会话保存失败保留旧方案，新会话保存失败不重放已提交的方案', async () => {
+  const { engine, session, ui } = await setup();
+  const { profileId, ...blank } = DEFAULT_PROFILE;
+  const change = { type: 'create', profile: { ...blank, profileName: '新方案' } } as const;
+  const write = engine.store.saveSession.bind(engine.store);
+  const save = vi.spyOn(engine.store, 'saveSession');
+  save.mockRejectedValueOnce(new Error('磁盘已满'));
+  await expect(engine.changeProfile(change, session.id)).rejects.toThrow('磁盘已满');
+  expect(ui().session?.endedAt).toBeUndefined();
+  expect(ui().settings.profileId).toBe(profileId);
+  save.mockImplementationOnce(write).mockRejectedValueOnce(new Error('磁盘已满'));
+  await engine.changeProfile(change, session.id);
+  expect(ui().session?.id).toBe(session.id);
+  expect(ui().session?.endedAt).toBeDefined();
+  expect(ui().settings.profileName).toBe('新方案');
+  expect(ui().notice).toContain('新练习保存失败');
+  await engine.newSession();
+  expect(ui().session?.profile?.profileName).toBe('新方案');
+  expect(ui().profiles).toHaveLength(2);
+});
 
 it('连续追问按顺序保留，暂停后不再派发，恢复后从原通道继续', async () => {
   const { generate, release, requests } = slowFirst();

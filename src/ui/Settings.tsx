@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
-import { Check, FileUp, LockKeyhole, Save, Undo2 } from 'lucide-react';
+import { Check, LockKeyhole, Save, Undo2 } from 'lucide-react';
 import { api, isDesktop } from '../api';
-import { modelEndpoint, preferencesSchema, settingsSchema } from '../shared/validation';
-import { DEFAULT_SETTINGS, DEEPSEEK, ZHIPU, type SettingsInput, type Preferences, type Snapshot } from '../shared/types';
+import { modelEndpoint, preferencesSchema, profileSchema, settingsSchema } from '../shared/validation';
+import { DEFAULT_SETTINGS, DEEPSEEK, ZHIPU, type InterviewProfile, type ProfileChange, type SettingsInput, type Preferences, type Snapshot } from '../shared/types';
+import { profileNameError } from '../shared/profiles';
+import { ProfileEditor } from './Profiles';
 import { ServiceSection, SecretInput, type Service } from './ServiceSection';
 import { useSettingsGuard, type SettingsGuard } from './SettingsGuard';
 import { ShortcutSettings } from './ShortcutSettings';
 import styles from './App.module.css';
 import local from './Settings.module.css';
 
-export type ContextDraft = Pick<SettingsInput, 'resume' | 'jobDescription'>;
+export type ContextDraft = InterviewProfile;
+const profileFields = {
+  profileId: '新建面试方案', profileName: '方案名称', resume: '个人简历', jobDescription: '岗位描述与练习目标',
+  answerLanguage: '回答语言', answerLength: '回答长度', answerFocus: '回答侧重点', customPrompt: '自定义提示词',
+} satisfies Record<keyof InterviewProfile, string>;
+const profileKeys = Object.keys(profileFields) as (keyof InterviewProfile)[];
 const modelPresets = [
   { baseUrl: ZHIPU.baseUrl, model: ZHIPU.model, label: ZHIPU.model + ' · 默认' },
   { baseUrl: ZHIPU.baseUrl, model: ZHIPU.lightModel, label: ZHIPU.lightModel + ' · 轻量' },
@@ -39,10 +46,13 @@ interface SettingsProps {
   setFont: (value: number) => boolean;
   onError: (error: unknown) => void;
   onSaved: (changed: Service[]) => void;
+  onProfileChange: (change: ProfileChange) => Promise<boolean>;
 }
 
-export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft, font, setFont, onError, onSaved }: SettingsProps) {
+export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft, font, setFont, onError, onSaved, onProfileChange }: SettingsProps) {
   const content = draft ?? state.settings;
+  const active = !!state.session && !state.session.endedAt;
+  const nameError = contextOnly ? profileNameError(content.profileName, content.profileId, state.profiles) : undefined;
   const [form, setForm] = useState<SettingsInput>({ ...state.settings });
   const [llmKey, setLlmKey] = useState('');
   const [asrKey, setAsrKey] = useState('');
@@ -65,14 +75,22 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
     if (!target || contextOnly) return;
     focusField(formElement.current, target === 'llm' ? fieldSelectors.llmApiKey : '#asr-app-key, #asr-key');
   }, [target, contextOnly]);
-  function editBackground(key: keyof ContextDraft, value: string) {
-    // 只有明确保存的个人资料才能参与模型请求。
-    setDraft(current => {
-      const { resume, jobDescription } = current ?? state.settings;
-      const next = { resume, jobDescription, [key]: value };
-      return next.resume === state.settings.resume && next.jobDescription === state.settings.jobDescription ? undefined : next;
-    });
+  function editBackground(next: InterviewProfile) {
+    setDraft(profileKeys.some(key => next[key] !== state.settings[key]) ? next : undefined);
     setFeedback('');
+  }
+  async function changeProfile(change: ProfileChange) {
+    setSaving(true);
+    setFeedback('');
+    try {
+      if (!await onProfileChange(change)) {
+        guard.cancel();
+        return false;
+      }
+      setDraft(undefined);
+      report(change.type === 'delete' ? '方案已删除' : change.type === 'create' ? '方案已保存并启用' : '方案已切换');
+      return true;
+    } finally { setSaving(false); }
   }
   const update = <K extends 'baseUrl' | 'model' | 'asrProvider' | 'asrModel'>(key: K, value: SettingsInput[K]) => {
     setForm(f => ({ ...f, [key]: value }));
@@ -91,10 +109,7 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
   const transcriptionChanged = changedAsr || form.asrModel !== state.settings.asrModel;
   const llmDirty = !!llmKey || clearLlm || modelChanged;
   const asrDirty = !!asrKey || !!asrAppKey || clearAsr || transcriptionChanged;
-  const changes = (contextOnly ? [
-    content.resume !== state.settings.resume && '个人简历',
-    content.jobDescription !== state.settings.jobDescription && '岗位描述与练习目标',
-  ] : [
+  const changes = (contextOnly ? profileKeys.filter(key => content[key] !== state.settings[key]).map(key => profileFields[key]) : [
     modelChanged && '模型地址或名称',
     (!!llmKey || clearLlm) && '回答模型 API 密钥',
     transcriptionChanged && '语音转写服务或模型',
@@ -170,6 +185,14 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
   }
   async function save(scope: Service | 'all' = 'all') {
     if (busy) return false;
+    if (contextOnly && nameError) {
+      focusField(formElement.current, '#profile-name');
+      return false;
+    }
+    if (contextOnly && !content.profileId) {
+      const { profileId, ...profile } = content;
+      return changeProfile({ type: 'create', profile: { ...profile, profileName: profile.profileName.trim() } });
+    }
     const model = !contextOnly && llmDirty && scope !== 'asr';
     const asr = !contextOnly && asrDirty && scope !== 'llm';
     const appKey = asr && isAliyun && !clearAsr ? asrAppKey.trim() : '';
@@ -177,7 +200,7 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
     // 以最新已保存设置为底，只合入本次明确选中的部分。留空保留原凭据，显式空串移除。
     const input = {
       ...state.settings,
-      ...(contextOnly ? { resume: content.resume, jobDescription: content.jobDescription } : {}),
+      ...(contextOnly ? content : {}),
       ...(model ? {
         baseUrl: form.baseUrl, model: form.model,
         llmApiKey: clearLlm ? '' : llmKey.trim() || (changedService ? '' : undefined),
@@ -226,7 +249,7 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
       }
       onSaved(changed);
       const transient = temporary && (parsed.data.llmApiKey || parsed.data.asrApiKey);
-      const label = contextOnly ? '个人背景' : scope === 'llm' ? '回答模型' : scope === 'asr' ? '语音转写' : '配置';
+      const label = contextOnly ? '面试方案' : scope === 'llm' ? '回答模型' : scope === 'asr' ? '语音转写' : '配置';
       report(transient ? '密钥仅本次有效' : label + '已保存');
       return true;
     } catch (error) {
@@ -237,38 +260,26 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
   }
   async function importFile() {
     setSaving(true);
-    try { const text = await api.importResume(); if (text !== null) editBackground('resume', text); }
+    try {
+      const text = await api.importResume();
+      if (text !== null) editBackground({ ...(draft ?? profileSchema.parse(state.settings)), resume: text });
+    }
     catch (error) { guard.cancel(); onError(error); } finally { setSaving(false); }
   }
   return <form className={`${styles.settingsPage} ${local.page}`} noValidate onSubmit={event => event.preventDefault()} ref={formElement}>
     <div className={`${styles.pageHeading} ${local.heading}`}>
       <div>
         <h1>{contextOnly ? '让回答与你有关' : '连接你的 AI 服务'}</h1>
-        <p>{contextOnly ? '保存后，简历与岗位信息会作为每次回答的参考资料。' : '服务配置需手动保存，语言、字号、自动回答和快捷键会自动保存。'}</p>
+        <p>{contextOnly
+          ? active ? '本场沿用开始时的方案。编辑下场生效，切换方案会另开一场。' : '为不同岗位保存简历和回答风格，在工作台随时切换。'
+          : '服务配置需手动保存，语言、字号、自动回答和快捷键会自动保存。'}</p>
       </div>
       <span className={local.feedback} role="status">{busy ? '处理中…' : feedback && <><Check size={16} />{feedback}</>}</span>
     </div>
     <div className={local.scroll}>
     <fieldset className={local.fields} disabled={saving}>
-    {contextOnly ? <>
-      <section className={styles.formSection}>
-        <div className={styles.sectionHeading}>
-          <div><h2>个人简历</h2><p>突出项目职责、技术选择和可核实的成果。</p></div>
-          <button type="button" className={styles.secondary} onClick={importFile} disabled={saving}><FileUp size={16} />导入文件</button>
-        </div>
-        <label htmlFor="resume">简历内容 <span>支持 PDF、DOCX、TXT、MD，最多 10 MB</span></label>
-        <textarea id="resume" value={content.resume} maxLength={30000} onChange={e => editBackground('resume', e.target.value)} rows={13}
-          placeholder={'粘贴个人经历，或导入简历文件。\n\n例如：负责的项目、承担的职责、采用的方案、可以量化的结果。'} />
-        <div className={styles.fieldMeta}>{content.resume.length.toLocaleString()} / 30,000 字符</div>
-      </section>
-      <section className={styles.formSection}>
-        <h2>目标岗位</h2><p>补充岗位要求、面试方向和希望重点练习的内容。</p>
-        <label htmlFor="job">岗位描述与练习目标</label>
-        <textarea id="job" value={content.jobDescription} onChange={e => editBackground('jobDescription', e.target.value)}
-          maxLength={10000} rows={6} placeholder="岗位职责、技术栈、级别，以及你想重点准备的方向…" />
-      </section>
-      <p className={styles.smallNote}>点击保存后，简历和岗位信息会保存在本机。生成回答时，已保存的内容会发送给你配置的模型服务。</p>
-    </> : <>
+    {contextOnly ? <ProfileEditor state={state} draft={draft} nameError={nameError} onEdit={editBackground}
+      onChange={change => void changeProfile(change)} onImport={() => void importFile()} /> : <>
       <ServiceSection kind="llm" configured={hasCurrentKey} dirty={llmDirty} temporary={temporary}
         busy={busy} onSave={() => void save('llm')}>
         <div className={styles.modelPresets} role="group" aria-label="回答模型预设">
@@ -359,6 +370,7 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
             <select id="answer-language" value={preferences.answerLanguage} onChange={e => void savePreference({ answerLanguage: e.target.value as 'zh' | 'en' })}>
               <option value="zh">中文</option><option value="en">English</option>
             </select>
+            <small>仅修改当前面试方案「{state.settings.profileName}」{active ? '，下场生效' : ''}。</small>
           </div>
           <div>
             <label className={styles.checkLabel}><input type="checkbox" checked={preferences.autoAnswer}

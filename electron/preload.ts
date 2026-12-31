@@ -9,6 +9,7 @@ const api: DesktopAPI = {
     return () => ipcRenderer.removeListener('state:changed', listener);
   },
   saveSettings: input => ipcRenderer.invoke('settings:save', input),
+  changeProfile: (change, sessionId) => ipcRenderer.invoke('profile:change', { change, sessionId }),
   savePreferences: patch => ipcRenderer.invoke('settings:preferences', patch),
   setCloseGuard: active => ipcRenderer.send('window:guard', active),
   onCloseRequest: callback => {

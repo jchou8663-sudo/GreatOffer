@@ -19,7 +19,7 @@ const browserAPI: DesktopAPI = {
     preview = { ...preview, session, history: [{ id: session.id, title: session.title, startedAt: session.startedAt, endedAt: session.endedAt, answerCount: 1, demo: true }] };
     emit();
   },
-  saveSettings: desktopOnly, setAutoAnswer: desktopOnly, newSession: desktopOnly, endSession: desktopOnly, openSession: async () => {}, deleteSession: desktopOnly,
+  saveSettings: desktopOnly, changeProfile: desktopOnly, setAutoAnswer: desktopOnly, newSession: desktopOnly, endSession: desktopOnly, openSession: async () => {}, deleteSession: desktopOnly,
   reviewAnswers: desktopOnly, renameSession: desktopOnly, favoriteAnswer: desktopOnly,
   exportSession: desktopOnly, importResume: desktopOnly, answer: desktopOnly, cutQuestion: desktopOnly, removeQueued: desktopOnly, resumeQueue: desktopOnly, probe: desktopOnly,
   setCaptureMode: async mode => { if (mode) await desktopOnly(); }, cancelAnswer: async () => {},

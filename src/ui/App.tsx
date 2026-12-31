@@ -5,10 +5,11 @@ import { useAudioControls } from './AudioControls';
 import { AnswerPanel } from './AnswerPanel';
 import { TranscriptPanel } from './TranscriptPanel';
 import { applyUpdate } from '../shared/updates';
-import { emptySnapshot, type StateUpdate, type Snapshot, type Answer, type CaptureMode } from '../shared/types';
+import { emptySnapshot, type StateUpdate, type Snapshot, type Answer, type CaptureMode, type ProfileChange } from '../shared/types';
 import { shortcutLabel, shortcutsFor, matchesShortcut } from '../shared/shortcuts';
 import { Overlay } from './Overlay';
 import { SettingsPage, type ContextDraft } from './Settings';
+import { ProfileBar } from './Profiles';
 import type { SettingsGuard } from './SettingsGuard';
 import { HistoryPage } from './HistoryPage';
 import { Composer, SplitPanels, usePreference } from './Workspace';
@@ -120,12 +121,32 @@ export function App() {
     catch (value) { onError(value); return false; }
     finally { setBusy(false); }
   }
-  function confirmEnd(switching: boolean) {
-    const pending = [generating && '停止当前回答', queue.length && `清除 ${queue.length} 个待答问题`,
+  function pendingLosses() {
+    return [generating && '停止当前回答', queue.length && `清除 ${queue.length} 个待答问题`,
       (question.trim() || screenshot || selected.length) && '清除未发送的内容'].filter(Boolean);
+  }
+  function confirmEnd(switching: boolean) {
+    const pending = pendingLosses();
     if (!pending.length && (!switching || !active)) return true;
     return window.confirm((switching ? (active ? '切换将结束当前会话' : '切换会话') : '结束并保存会话') +
       (pending.length ? '，同时会' + pending.join('、') : '') + '。是否继续？');
+  }
+  async function changeProfile(change: ProfileChange) {
+    const warnings = pendingLosses();
+    if (active) warnings.unshift('结束并保存当前练习，另开一场');
+    if (captureMode) warnings.unshift('停止采集');
+    const deleting = change.type === 'delete';
+    const name = change.type === 'create' ? change.profile.profileName :
+      state.profiles.find(p => p.profileId === change.profileId)?.profileName;
+    const title = deleting ? `删除「${name}」后无法恢复。将启用上一次使用的方案，保留历史会话。` : `切换到「${name}」。`;
+    if ((deleting || warnings.length) &&
+        !window.confirm(title + (warnings.length ? '这将' + warnings.join('、') + '。' : '') + '是否继续？')) return false;
+    return perform(async () => {
+      if (active) await stopAll();
+      await api.changeProfile(change, active ? session.id : undefined);
+      clearDraft();
+      if (page === 'workspace') setToast('面试方案已切换');
+    });
   }
   function switchSession(action: () => Promise<void>) {
     beforeLeaving(() => void perform(async () => {
@@ -198,7 +219,7 @@ export function App() {
       </nav>
       <div className={styles.recent}><div className={styles.sidebarLabel}>最近的会话 <span>{state.history.length.toString().padStart(2, '0')}</span></div>
         {state.history.slice(0, 5).map(item => <button key={item.id} className={session?.id === item.id ? styles.recentActive : ''} disabled={busy} onClick={() => openSession(item.id)}>
-          <span className={styles.recentDot} /><div><strong>{item.title}</strong><small>{date(item.startedAt)}</small></div></button>)}
+          <span className={styles.recentDot} /><div><strong>{item.title}</strong><small>{date(item.startedAt)}{item.profile && ' · ' + item.profile.profileName}</small></div></button>)}
         {!state.history.length && <p className={styles.sidebarHint}>练习结束后，<br />随时回来复盘。</p>}
       </div>
       <div className={styles.sidebarBottom}>
@@ -236,10 +257,8 @@ export function App() {
               {active && <button className={styles.end} title="结束并保存会话" aria-label="结束并保存" disabled={busy} onClick={endSession}><Square size={15} />结束并保存</button>}
             </div>
           </header>
-          {!session && <div className={styles.contextStrip}><FileText size={15} />
-            <span>{settings.resume ? '已加载个人简历' : '添加个人背景，让回答更贴近你的经历'}</span>
-            <button onClick={() => navigate('context')}>{settings.resume ? '查看背景' : '去添加'} ↗</button>
-          </div>}
+          <ProfileBar state={state} disabled={busy || !loaded} onManage={() => navigate('context')}
+            onSelect={profileId => void changeProfile({ type: 'select', profileId })} />
           {queue.length > 0 && <div className={styles.queue} aria-label="待答问题">
             <strong>{queueReady && !state.queuePaused ? '待答' : '已暂停'} · {queue.length}</strong>
             {state.queuePaused && <button disabled={!queueReady} onClick={() => void api.resumeQueue().catch(onError)}>继续回答</button>}
@@ -253,14 +272,15 @@ export function App() {
               onRetry={active && !generating ? answer => void perform(() => api.answer({ sessionId: session.id, question: answer.question, enqueue: true })) : undefined}
               onCopy={async text => { await navigator.clipboard.writeText(text); setToast('回答已复制'); }} onError={onError} />} />
           {session?.endedAt ? <div className={styles.readOnly}>
-            {session.demo ? '演示内容仅供查看' : '历史会话仅供查看'}{exportButton}<button className={styles.secondary} onClick={newSession}>新建会话提问</button>
+            <span>{session.demo ? '演示内容仅供查看' : '历史会话仅供查看'}{session.profile && ' · 本场方案 · ' + session.profile.profileName}</span>
+            {exportButton}<button className={styles.secondary} onClick={newSession}>新建会话提问</button>
           </div> : <Composer question={question} setQuestion={setQuestion} screenshot={screenshot} setScreenshot={setScreenshot}
             selected={selected.length} busy={busy || !loaded} generating={generating} canCut={canCut} shortcut={keyLabel}
             onSubmit={ask} onCapture={() => void perform(async () => setScreenshot(await api.captureScreen()))}
             onStop={() => void perform(() => api.cancelAnswer())} />}
         </div>}
         {(page === 'settings' || page === 'context') && loaded && <SettingsPage ref={settingsGuard} state={state} contextOnly={page === 'context'} onError={onError}
-          target={target} draft={contextDraft} setDraft={setContextDraft} font={font} setFont={setFont}
+          target={target} draft={contextDraft} setDraft={setContextDraft} font={font} setFont={setFont} onProfileChange={changeProfile}
           onSaved={changed => { invalidateChecks(changed); setError(''); }} />}
         {page === 'history' && <HistoryPage state={state} busy={busy} onOpen={openSession}
           onDelete={id => void perform(async () => {

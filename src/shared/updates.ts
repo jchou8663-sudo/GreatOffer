@@ -7,7 +7,7 @@ export function createPublisher(send: (update: StateUpdate) => void) {
   let favorites: string[] | undefined;
   let answerVersion = '';
   return (next: Snapshot) => {
-    const { session, settings, history, queue, ...fields } = next;
+    const { session, settings, profiles, history, queue, ...fields } = next;
     const transcript = session?.transcripts.at(-1);
     const answer = session?.answers.at(-1);
     const version = answer ? [answer.id, answer.text.length, answer.status].join('/') : '';
@@ -18,6 +18,7 @@ export function createPublisher(send: (update: StateUpdate) => void) {
         changes: {
           ...fields,
           ...(settings === previous.settings ? {} : { settings }),
+          ...(profiles === previous.profiles ? {} : { profiles }),
           ...(history === previous.history ? {} : { history }),
           ...(queue === previous.queue ? {} : { queue }),
         },

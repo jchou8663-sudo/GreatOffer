@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { exportMarkdown, Store } from '../electron/core/store';
-import { DEFAULT_SETTINGS, type InterviewSession } from '../src/shared/types';
-import { answerSchema, endpointSchema } from '../src/shared/validation';
+import { DEFAULT_PROFILE, DEFAULT_SETTINGS, type InterviewSession } from '../src/shared/types';
+import { answerSchema, endpointSchema, profileChangeSchema } from '../src/shared/validation';
 
 let directory: string;
 const codec = {
@@ -24,6 +24,64 @@ async function open(encrypted = true) {
   return store;
 }
 const config = { ...DEFAULT_SETTINGS, baseUrl: 'https://model.example/v1', asrProvider: 'deepgram' as const };
+
+describe('面试方案', () => {
+  const { profileId, ...blank } = DEFAULT_PROFILE;
+  const create = { type: 'create', profile: {
+    ...blank, profileName: '软件工程师', resume: '软件简历', jobDescription: '软件岗位',
+    answerLength: 'short', answerFocus: 'engineering', customPrompt: '只谈软件',
+  } } as const;
+  const file = () => path.join(directory, 'settings.json');
+
+  it('旧版背景成为默认方案，凭据库离线时切换再重启仍保留各方案与共享密钥', async () => {
+    const secrets = { boundLlm: codec.encrypt(JSON.stringify({ endpoint: config.baseUrl, key: 'model-key' })),
+      boundAsr: codec.encrypt(JSON.stringify({ provider: 'deepgram', key: 'voice-key' })) };
+    const old = { baseUrl: config.baseUrl, asrProvider: 'deepgram', resume: '原简历', jobDescription: '原岗位', answerLanguage: 'en' };
+    await writeFile(file(), JSON.stringify({ schemaVersion: 3, settings: old, secrets }));
+    const locked = await open(false);
+    expect(locked.settings).toMatchObject({ ...old, profileId, profileName: '默认方案' });
+    await locked.changeProfile(create);
+    expect(locked.settings).toMatchObject(create.profile);
+    const second = locked.settings.profileId;
+    expect(second).not.toBe(profileId);
+    expect(JSON.parse(await readFile(file(), 'utf8')).secrets).toEqual(secrets);
+    const store = await open();
+    expect(store.settings).toMatchObject({ ...create.profile, profileId: second, llmKeySet: true, asrKeySet: true });
+    expect(store.keys).toMatchObject({ llm: 'model-key', asr: 'voice-key' });
+    await store.saveSettings({ ...store.settings, model: 'common', profileName: '工程面' });
+    await store.changeProfile({ type: 'select', profileId });
+    expect(store.settings).toMatchObject({ ...old, model: 'common', customPrompt: '', answerFocus: 'balanced' });
+    await store.savePreferences({ answerLanguage: 'zh', autoAnswer: true });
+    await store.changeProfile({ type: 'select', profileId: second });
+    await store.savePreferences({ answerLanguage: 'en' });
+    const reopened = await open();
+    expect(reopened.settings).toMatchObject({ ...create.profile, profileName: '工程面', answerLanguage: 'en', autoAnswer: true });
+    expect(reopened.keys).toEqual(store.keys);
+    await reopened.changeProfile({ type: 'delete', profileId: second });
+    expect(reopened.settings).toMatchObject({ ...old, answerLanguage: 'zh', model: 'common', autoAnswer: true });
+    expect((await open()).profiles).toEqual([{ profileId, profileName: '默认方案' }]);
+    expect(await readFile(file(), 'utf8')).not.toMatch(/软件简历|软件岗位|只谈软件|model-key|voice-key/);
+  });
+
+  it('拒绝重复名称、过期表单、非法字段和删除最后一份，写入失败不会提前切换', async () => {
+    const store = await open();
+    const original = store.settings;
+    await expect(store.changeProfile({ type: 'delete', profileId })).rejects.toThrow('至少');
+    for (const patch of [{ profileName: '  ' }, { llmApiKey: 'wrong' }, { customPrompt: 'a'.repeat(4001) }, { answerFocus: 'bad' }]) {
+      expect(profileChangeSchema.safeParse({ type: 'create', profile: { ...create.profile, ...patch } }).success).toBe(false);
+    }
+    await store.changeProfile(create);
+    await expect(store.changeProfile(create)).rejects.toThrow('已存在');
+    await expect(store.saveSettings({ ...store.settings, profileName: ' 默认方案 ' })).rejects.toThrow('已存在');
+    await expect(store.saveSettings(original)).rejects.toThrow('已切换');
+    await expect(store.changeProfile({ type: 'delete', profileId })).rejects.toThrow('重新确认');
+    await expect(store.flush()).resolves.toBeUndefined();
+    await mkdir(file() + '.tmp');
+    await expect(store.changeProfile({ type: 'select', profileId })).rejects.toThrow();
+    expect(store.settings).toMatchObject(create.profile);
+    expect((await open()).settings).toEqual(store.settings);
+  });
+});
 
 describe('模型密钥与服务地址', () => {
   it('读取旧版配置与空密文，再保存时将密钥与地址一并保护', async () => {

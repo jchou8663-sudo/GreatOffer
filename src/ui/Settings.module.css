@@ -30,7 +30,7 @@ form.page { padding-top: 0; }
 .fields { min-inline-size: 0; padding: 0; border: 0; margin: 0; }
 .scroll > .fields > section:first-child { border-top: 0; }
 .fields section :is(label, input, select, textarea, button) { font-size: 14px; }
-.fields section small { color: var(--muted); font-size: 12px; }
+.fields section small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .fields section h2 { font-size: 17px; }
 .fields :is(input, select, textarea, button) { scroll-margin-block: 120px 100px; }
 .fields textarea { background: var(--panel); }

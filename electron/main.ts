@@ -9,7 +9,7 @@ import { shortcutsFor, type Shortcuts } from '../src/shared/shortcuts';
 import { probeService } from './core/probes';
 import { Engine, friendlyError } from './core/engine';
 import { Store, exportMarkdown } from './core/store';
-import { answerSchema, idSchema, settingsSchema, sourceSchema } from '../src/shared/validation';
+import { answerSchema, idSchema, profileChangeSchema, settingsSchema, sourceSchema } from '../src/shared/validation';
 import { readResume } from './import-resume';
 
 app.setPath('userData', path.join(app.getPath('appData'), 'interview-assistant'));
@@ -141,6 +141,7 @@ function registerIPC() {
   };
   handle('state:get', () => engine.state);
   handle('settings:save', value => engine.saveSettings(settingsSchema.parse(value)));
+  handle('profile:change', value => engine.changeProfile(profileChangeSchema.parse(value?.change), idSchema.optional().parse(value?.sessionId)));
   handle('settings:preferences', value => engine.savePreferences(value));
   ipcMain.on('window:guard', (event, active) => {
     if (isTrusted(event) && event.sender === mainWindow?.webContents) guardClose = active === true;

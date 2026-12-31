@@ -59,13 +59,17 @@ describe('智谱 Anthropic Messages', () => {
 
   it('兼容尾斜杠，保留上下文并将截图转为 base64 格式的图片块', async () => {
     const request = mockStream(text('好的'), ...stop());
-    await streamAnswer({ ...DEFAULT_SETTINGS, baseUrl: url + '/', resume: '负责订单模块', model: 'vision-test' },
+    await streamAnswer({ ...DEFAULT_SETTINGS, baseUrl: url + '/', resume: '负责订单模块', model: 'vision-test',
+      answerLanguage: 'en', answerLength: 'detailed', answerFocus: 'technical', customPrompt: '用锁竞争举例' },
       'fake-token', session, { question: '解释这张图', image: 'data:image/jpeg;base64,YQ==' },
       new AbortController().signal, () => {});
     const req = request();
     expect(req.url).toBe(`${url}/v1/messages`);
     const body = await req.json();
     expect(body.model).toBe('vision-test');
+    expect(body.system).toMatch(/用英文[\s\S]*五到八句[\s\S]*关键推导/);
+    expect(body.system).not.toMatch(/只说三四句|用锁竞争举例/);
+    expect(JSON.stringify(body.messages)).toContain('用锁竞争举例');
     expect(JSON.stringify(body.messages)).toContain('负责订单模块');
     expect(JSON.stringify(body.messages)).toContain('解释这张图');
     expect(body.messages.at(-1).content).toContainEqual({
@@ -109,7 +113,7 @@ describe('智谱 Anthropic Messages', () => {
   it('预检使用选中的轻量模型，排除简历和岗位描述', async () => {
     const request = mockStream(text('OK'), ...stop());
     const store = new Store('', { available: () => false, encrypt: () => '', decrypt: () => '' });
-    store.settings = { ...DEFAULT_SETTINGS, model: 'glm-5.1-air', resume: '私有简历', jobDescription: '私有岗位' };
+    store.settings = { ...DEFAULT_SETTINGS, model: 'glm-5.1-air', resume: '私有简历', jobDescription: '私有岗位', customPrompt: '私有提示' };
     await expect(probeService(store, 'llm')).rejects.toThrow('密钥');
     store.keys.llm = 'fake-token';
     await expect(probeService(store, 'llm')).resolves.toBeGreaterThanOrEqual(0);
@@ -119,6 +123,6 @@ describe('智谱 Anthropic Messages', () => {
     expect(body.model).toBe('glm-5.1-air');
     expect(body.messages).toEqual([{ role: 'user', content: '连接测试，请只回复 OK' }]);
     expect(body.system).toBeUndefined();
-    expect(JSON.stringify(body)).not.toMatch(/私有简历|私有岗位/);
+    expect(JSON.stringify(body)).not.toMatch(/私有简历|私有岗位|私有提示/);
   });
 });

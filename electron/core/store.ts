@@ -1,17 +1,28 @@
 import { mkdir, readFile, rename, writeFile, readdir, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, type Settings, type SettingsInput, type Preferences, type InterviewSession, type SessionSummary } from '../../src/shared/types';
-import { idSchema, modelEndpoint, preferencesSchema, settingsSchema } from '../../src/shared/validation';
+import {
+  DEFAULT_SETTINGS, type Settings, type SettingsInput, type Preferences, type InterviewSession, type SessionSummary,
+  type InterviewProfile, type ProfileChange, type ProfileRef,
+} from '../../src/shared/types';
+import { idSchema, modelEndpoint, preferencesSchema, profileChangeSchema, profileRefSchema, profileSchema, settingsSchema } from '../../src/shared/validation';
+import { profileNameError } from '../../src/shared/profiles';
 
 export interface SecretCodec { available(): boolean; encrypt(text: string): string; decrypt(text: string): string }
 
 function summary(session: InterviewSession): SessionSummary {
-  const { id, title, startedAt, endedAt, demo } = session;
-  return { id, title, startedAt, endedAt, demo, answerCount: session.answers.length, favoriteCount: session.favoriteIds?.length };
+  const { id, title, startedAt, endedAt, demo, profile } = session;
+  return { id, title, startedAt, endedAt, demo, profile, answerCount: session.answers.length, favoriteCount: session.favoriteIds?.length };
 }
 
 export class Store {
   settings: Settings = { ...DEFAULT_SETTINGS };
+  // 沿用旧版 settings 中的当前简历和语言。其他方案单独存放，同一份简历只有一个写入位置。
+  private otherProfiles: InterviewProfile[] = [];
+  get profiles(): ProfileRef[] {
+    return [this.settings, ...this.otherProfiles].map(({ profileId, profileName }) => ({ profileId, profileName }))
+      .sort((a, b) => a.profileName.localeCompare(b.profileName, 'zh-CN'));
+  }
   keys = { llm: '', asr: '', asrAppKey: '' };
   private writes: Promise<unknown> = Promise.resolve();
   private summaries = new Map<string, SessionSummary>();
@@ -29,6 +40,10 @@ export class Store {
       });
       const { llmApiKey: _llm, asrApiKey: _asr, asrAppKey: _app, ...settings } = parsed;
       this.settings = { ...settings, llmKeySet: false, asrKeySet: false };
+      this.otherProfiles = profileSchema.array().parse(data.otherProfiles ?? []);
+      const profiles = this.profiles;
+      if (new Set(profiles.map(p => p.profileId)).size !== profiles.length ||
+          new Set(profiles.map(p => p.profileName)).size !== profiles.length) throw new Error('面试方案重复');
       this.keys = { llm: '', asr: '', asrAppKey: '' };
       if (this.codec.available()) {
         // 首版在无密钥时写入空串，系统凭据库不能解密空数据。
@@ -89,6 +104,9 @@ export class Store {
   async saveSettings(input: SettingsInput) {
     const { llmApiKey, asrApiKey, asrAppKey, ...plain } = settingsSchema.parse(input);
     const invalid = await this.enqueue(async () => {
+      if (plain.profileId !== this.settings.profileId) return new Error('面试方案已切换，请重新编辑');
+      const nameError = profileNameError(plain.profileName, plain.profileId, this.otherProfiles);
+      if (nameError) return new Error(nameError);
       // 在写队列内判断地址，防止连续保存时以过期的服务地址复用密钥。
       const endpoint = modelEndpoint(plain.baseUrl);
       const retained = endpoint === modelEndpoint(this.settings.baseUrl) ? this.keys.llm : '';
@@ -123,12 +141,45 @@ export class Store {
           delete secrets.asr;
         }
       }
-      await this.atomic('settings.json', JSON.stringify({ schemaVersion, settings: plain, secrets }, null, 2));
+      await this.atomic('settings.json', JSON.stringify({ schemaVersion, settings: plain, otherProfiles: this.otherProfiles, secrets }, null, 2));
       this.settings = { ...plain, llmKeySet: false, asrKeySet: false };
       this.keys = nextKeys;
       this.syncKeyFlags();
     });
     // 校验不通过时没有发起磁盘写入，不能让退出时的 flush 报告持久化失败。
+    if (invalid) throw invalid;
+  }
+
+  profileChangeError(change: ProfileChange) {
+    if (change.type === 'create') {
+      return profileNameError(change.profile.profileName, '', [this.settings, ...this.otherProfiles]);
+    } else if (change.type === 'select') {
+      if (!this.otherProfiles.some(p => p.profileId === change.profileId)) return '请选择其他已保存的面试方案';
+    } else {
+      if (change.profileId !== this.settings.profileId) return '当前面试方案已变更，请重新确认删除';
+      if (!this.otherProfiles.length) return '至少需要保留一个面试方案';
+    }
+  }
+  async changeProfile(input: ProfileChange) {
+    const change = profileChangeSchema.parse(input);
+    const invalid = await this.enqueue(async () => {
+      const message = this.profileChangeError(change);
+      if (message) return new Error(message);
+      const current = profileSchema.parse(this.settings);
+      const next = change.type === 'create' ? { ...change.profile, profileId: randomUUID() }
+        : change.type === 'select' ? this.otherProfiles.find(p => p.profileId === change.profileId)!
+        : this.otherProfiles[0];
+      const remaining = this.otherProfiles.filter(p => p.profileId !== next.profileId);
+      // 删除当前方案时回到上一次使用的方案。
+      if (change.type !== 'delete') remaining.unshift(current);
+      // 一次原子写入交换两个方案。原样保留服务绑定密文，包括凭据库暂不可用的情况。
+      const data = await this.currentConfig();
+      data.settings = { ...data.settings, ...next };
+      data.otherProfiles = remaining;
+      await this.atomic('settings.json', JSON.stringify(data, null, 2));
+      this.settings = { ...this.settings, ...next };
+      this.otherProfiles = remaining;
+    });
     if (invalid) throw invalid;
   }
 
@@ -165,6 +216,7 @@ export class Store {
       const ids = new Set(Array.isArray(data.favoriteIds) ? data.favoriteIds : []);
       data.favoriteIds = data.answers.filter(a => ids.has(a.id)).map(a => a.id);
     }
+    if (data.profile !== undefined) data.profile = profileRefSchema.parse(data.profile);
     return data;
   }
   private async indexSessions() {
@@ -195,7 +247,9 @@ export class Store {
 }
 
 export function exportMarkdown(session: InterviewSession): string {
-  const lines = [`# ${session.title}`, '', `开始时间：${new Date(session.startedAt).toLocaleString('zh-CN')}`, session.demo ? '\n> 演示会话，内容为预置示例。' : '', '', '## 对话转写', ''];
+  const lines = [`# ${session.title}`, '', `开始时间：${new Date(session.startedAt).toLocaleString('zh-CN')}`,
+    ...(session.profile ? ['', `面试方案：${session.profile.profileName}`] : []),
+    session.demo ? '\n> 演示会话，内容为预置示例。' : '', '', '## 对话转写', ''];
   for (const t of session.transcripts) lines.push(`**${t.external ? '外部麦克风' : t.source === 'mic' ? '我' : '对方'} · ${new Date(t.at).toLocaleTimeString('zh-CN')}**`, '', t.text, '');
   lines.push('## 参考回答', '');
   for (const a of session.answers) {

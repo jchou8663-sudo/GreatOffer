@@ -37,7 +37,7 @@ export function HistoryPage({ state, busy, onOpen, onDelete, onNew }: HistoryPro
 
   const sessions = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return state.history.filter(s => s.title.toLowerCase().includes(term)
+    return state.history.filter(s => (s.title.toLowerCase().includes(term) || s.profile?.profileName.toLowerCase().includes(term))
       && (!date || localDate(s.startedAt) === date) && (!favorites || s.favoriteCount));
   }, [state.history, query, date, favorites]);
 
@@ -62,8 +62,8 @@ export function HistoryPage({ state, busy, onOpen, onDelete, onNew }: HistoryPro
       <History size={30} /><h2>还没有会话记录</h2><p>开始一次练习，转写与回答会自动保存在本机。</p>
     </div> : <>
       <div className={styles.filters}>
-        <label className={styles.search}><Search size={16} /><input type="search" aria-label="搜索会话标题"
-          value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索会话标题" /></label>
+        <label className={styles.search}><Search size={16} /><input type="search" aria-label="搜索会话标题或方案名称"
+          value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索会话标题或方案名称" /></label>
         <input type="date" aria-label="按练习日期筛选" value={date} onChange={e => setDate(e.target.value)} />
         <button className={app.secondary} aria-pressed={favorites} onClick={() => setFavorites(!favorites)}>
           <Star size={15} fill={favorites ? 'currentColor' : 'none'} />只看收藏
@@ -87,6 +87,7 @@ export function HistoryPage({ state, busy, onOpen, onDelete, onNew }: HistoryPro
             <button className={styles.open} disabled={disabled} onClick={() => onOpen(session.id)}>
               <div><h3>{session.title}</h3>
                 <p>{formattedDate.format(session.startedAt)} · {session.demo ? '演示会话' : session.endedAt ? '已结束' : '进行中'}
+                  {session.profile && ' · ' + session.profile.profileName}
                   {!!session.favoriteCount && <span> · {session.favoriteCount} 道收藏</span>}</p>
               </div>
               <ChevronRight size={17} />

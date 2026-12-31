@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import {
   ANSWER_LIMIT, TRANSCRIPT_LIMIT, emptySnapshot, type Answer, type AnswerRequest, type AudioSource,
   type CaptureMode, type InterviewSession, type PendingQuestion, type Snapshot, type SettingsInput, type Preferences,
+  type InterviewProfile, type ProfileChange,
 } from '../../src/shared/types';
-import { modelEndpoint } from '../../src/shared/validation';
+import { modelEndpoint, profileRefSchema, profileSchema } from '../../src/shared/validation';
 import { createDemoSession } from '../../src/shared/demo';
 import { createASR, type ASRConnection, type ASRResult } from './asr';
 import { QuestionDetector } from './questions';
@@ -21,6 +22,7 @@ export class Engine {
   private saveTimer?: ReturnType<typeof setTimeout>;
   private publishTimer?: ReturnType<typeof setTimeout>;
   private transitioning?: Promise<void>;
+  private sessionProfile?: InterviewProfile;
   private metadataEdit?: Promise<InterviewSession>;
   private answerSequence = 0;
   private manualPending = false;
@@ -36,6 +38,7 @@ export class Engine {
     this.state.version = version;
     this.state.secretStorage = this.store.codec.available() ? 'encrypted' : 'memory';
     this.state.settings = { ...this.store.settings };
+    this.state.profiles = this.store.profiles;
     this.state.history = await this.store.listSessions();
     this.emit();
   }
@@ -61,6 +64,7 @@ export class Engine {
     try { await this.store.saveSettings(input); }
     finally { if (switching) this.switchingASR = false; }
     this.state.settings = { ...this.store.settings };
+    this.state.profiles = this.store.profiles;
     if (oldEndpoint !== modelEndpoint(input.baseUrl) || !this.store.keys.llm) {
       this.detectors[this.preferred].cancelWait();
       this.state.queue = [];
@@ -93,9 +97,38 @@ export class Engine {
   async newSession() {
     await this.transition(async () => {
       await this.finish();
-      this.state.session = { id: randomUUID(), title: '新的面试练习', startedAt: Date.now(), transcripts: [], answers: [] };
-      this.state.notice = null;
-      await this.persist();
+      await this.beginSession();
+    });
+  }
+  private async beginSession() {
+    // 本场答题始终使用开场时的简历和风格。历史只保留当时的标识和名称，不再复制简历正文。
+    const profile = profileSchema.parse(this.store.settings);
+    const session: InterviewSession = {
+      id: randomUUID(), title: '新的面试练习', startedAt: Date.now(), transcripts: [], answers: [],
+      profile: profileRefSchema.parse(profile),
+    };
+    await this.store.saveSession(session);
+    this.state.history = await this.store.listSessions();
+    this.sessionProfile = profile;
+    this.state.session = session;
+    this.state.notice = null;
+    this.emit();
+  }
+  async changeProfile(change: ProfileChange, sessionId?: string) {
+    await this.transition(async () => {
+      const active = this.state.session && !this.state.session.endedAt ? this.state.session : null;
+      if (active?.id !== sessionId) throw new Error('当前会话已变更，请重新确认切换面试方案');
+      const error = this.store.profileChangeError(change);
+      if (error) throw new Error(error);
+      // 沿用正常结束流程，先取消生成、清空队列、排空音频并落盘，再为新方案开场。
+      if (active) await this.finish();
+      await this.store.changeProfile(change);
+      this.state.settings = { ...this.store.settings };
+      this.state.profiles = this.store.profiles;
+      if (!active) return this.emit();
+      // 方案已经提交。新会话落盘失败时保留已结束的旧会话，不能诱导界面重复创建或删除方案。
+      try { await this.beginSession(); }
+      catch { this.notify('面试方案已切换，但新练习保存失败。请检查磁盘空间和目录权限后新建练习。'); }
     });
   }
   async endSession() { await this.transition(() => this.finish()); }
@@ -118,6 +151,7 @@ export class Engine {
         throw error;
       }
     }
+    this.sessionProfile = undefined;
     this.emit();
   }
   async openSession(id: string) {
@@ -405,7 +439,7 @@ export class Engine {
         const lastId = timing.contextEnd === undefined ? timing.transcriptId : timing.contextEnd;
         const end = lastId === undefined ? undefined : session.transcripts.findIndex(t => t.id === lastId) + 1;
         const context = end === undefined ? session : { ...session, transcripts: session.transcripts.slice(Math.max(0, end - 35), end) };
-        await this.generate({ ...this.state.settings }, this.store.keys.llm, context, request, controller.signal, chunk => {
+        await this.generate({ ...this.state.settings, ...this.sessionProfile }, this.store.keys.llm, context, request, controller.signal, chunk => {
           if (controller.signal.aborted || !chunk) return;
           if (metrics.firstTokenMs === undefined && chunk.trim()) {
             const first = Date.now();

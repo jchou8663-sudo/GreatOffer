@@ -1,4 +1,5 @@
 import type { Store } from './store';
+import { DEFAULT_PROFILE } from '../../src/shared/types';
 import { createASR } from './asr';
 import { streamAnswer } from './llm';
 
@@ -18,7 +19,7 @@ export async function probeService(store: Store, kind: 'asr' | 'llm', endpoint?:
   }
   if (!keys.llm) throw new Error('请先保存回答模型密钥');
   let first: number | undefined;
-  await streamAnswer({ ...settings, resume: '', jobDescription: '' }, keys.llm,
+  await streamAnswer({ ...settings, ...DEFAULT_PROFILE }, keys.llm,
     { id: '', title: '', startedAt: start, answers: [], transcripts: [] },
     { question: '连接测试，请只回复 OK' }, AbortSignal.timeout(15000),
     () => { first ??= Date.now() - start; }, 'probe');

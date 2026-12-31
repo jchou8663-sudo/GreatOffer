@@ -12,7 +12,7 @@
 .open:hover { background: var(--panel); }
 .open > div { min-width: 0; }
 .open h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.open p { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.open p { margin-top: 6px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .open svg { color: var(--dim); }
 .actions { gap: 3px; }
 .actions button { font-size: 13px; }
