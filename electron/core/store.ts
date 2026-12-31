@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, type Settings, type SettingsInput, type InterviewSession, type SessionSummary } from '../../src/shared/types';
-import { idSchema, modelEndpoint, settingsSchema } from '../../src/shared/validation';
+import { DEFAULT_SETTINGS, type Settings, type SettingsInput, type Preferences, type InterviewSession, type SessionSummary } from '../../src/shared/types';
+import { idSchema, modelEndpoint, preferencesSchema, settingsSchema } from '../../src/shared/validation';
 
 export interface SecretCodec { available(): boolean; encrypt(text: string): string; decrypt(text: string): string }
 
@@ -70,18 +70,20 @@ export class Store {
     this.settings.llmKeySet = !!this.keys.llm;
     this.settings.asrKeySet = !!this.keys.asr && (this.settings.asrProvider === 'deepgram' || !!this.keys.asrAppKey);
   }
-  async setAutoAnswer(enabled: boolean) {
-    // 只修改当前文件中的开关。系统凭据库暂时不可用时，也不能用空密钥覆盖原密文。
+  private async currentConfig() {
+    try { return JSON.parse(await readFile(path.join(this.directory, 'settings.json'), 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return { schemaVersion: 3, settings: settingsSchema.parse(this.settings), secrets: {} };
+    }
+  }
+  async savePreferences(input: Preferences) {
+    const patch = preferencesSchema.parse(input);
     await this.enqueue(async () => {
-      let data;
-      try { data = JSON.parse(await readFile(path.join(this.directory, 'settings.json'), 'utf8')); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        data = { schemaVersion: 3, settings: settingsSchema.parse(this.settings), secrets: {} };
-      }
-      data.settings = { ...data.settings, autoAnswer: enabled };
+      const data = await this.currentConfig();
+      data.settings = { ...data.settings, ...patch };
       await this.atomic('settings.json', JSON.stringify(data, null, 2));
-      this.settings = { ...this.settings, autoAnswer: enabled };
+      this.settings = { ...this.settings, ...patch };
     });
   }
   async saveSettings(input: SettingsInput) {
@@ -100,11 +102,28 @@ export class Store {
         if (asr && !appKey) return new Error('请同时填写阿里云 AppKey 和 Token');
       }
       const nextKeys = { llm: llmApiKey ?? retained, asr, asrAppKey: appKey };
-      const secrets = this.codec.available() ? {
-        boundLlm: nextKeys.llm ? this.codec.encrypt(JSON.stringify({ endpoint, key: nextKeys.llm })) : undefined,
-        boundAsr: asr ? this.codec.encrypt(JSON.stringify({ provider, key: asr, appKey })) : undefined,
-      } : {};
-      await this.atomic('settings.json', JSON.stringify({ schemaVersion: 3, settings: plain, secrets }, null, 2));
+      let schemaVersion = 3;
+      let secrets;
+      if (this.codec.available()) {
+        secrets = {
+          boundLlm: nextKeys.llm ? this.codec.encrypt(JSON.stringify({ endpoint, key: nextKeys.llm })) : undefined,
+          boundAsr: asr ? this.codec.encrypt(JSON.stringify({ provider, key: asr, appKey })) : undefined,
+        };
+      } else {
+        // 凭据库暂时不可用时保留未修改服务的原始密文和格式，避免保存另一组配置时误删。
+        const data = await this.currentConfig();
+        schemaVersion = data.schemaVersion ?? 1;
+        secrets = { ...data.secrets };
+        if (llmApiKey !== undefined || endpoint !== modelEndpoint(this.settings.baseUrl)) {
+          delete secrets.boundLlm;
+          delete secrets.llm;
+        }
+        if (asrApiKey !== undefined || !previous) {
+          delete secrets.boundAsr;
+          delete secrets.asr;
+        }
+      }
+      await this.atomic('settings.json', JSON.stringify({ schemaVersion, settings: plain, secrets }, null, 2));
       this.settings = { ...plain, llmKeySet: false, asrKeySet: false };
       this.keys = nextKeys;
       this.syncKeyFlags();

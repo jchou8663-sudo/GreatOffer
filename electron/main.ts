@@ -20,6 +20,14 @@ let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
 let engine: Engine;
 let quitting = false;
+let guardClose = false;
+function requestClose() {
+  if (!guardClose || quitting || !mainWindow || mainWindow.webContents.isCrashed()) return false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.webContents.send('window:request-close');
+  return true;
+}
 const trustedURL = (url: string) => developmentUrl ? new URL(url).origin === new URL(developmentUrl).origin : url.split('#')[0] === pathToFileURL(rendererFile).href;
 function isTrusted(event: IpcMainInvokeEvent | Electron.IpcMainEvent) {
   return !!event.senderFrame && event.senderFrame === event.sender.mainFrame &&
@@ -38,9 +46,11 @@ function createMainWindow() {
     backgroundColor: '#171715', title: '面试工作台', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
+  mainWindow.on('close', event => { if (requestClose()) event.preventDefault(); });
   mainWindow.on('closed', () => { mainWindow = null; app.quit(); });
   mainWindow.webContents.on('render-process-gone', () => { void engine.endSession(); });
   mainWindow.webContents.on('did-start-loading', () => {
+    guardClose = false;
     if (engine.state.session && !engine.state.session.endedAt) void engine.endSession();
   });
   loadWindow(mainWindow);
@@ -131,6 +141,15 @@ function registerIPC() {
   };
   handle('state:get', () => engine.state);
   handle('settings:save', value => engine.saveSettings(settingsSchema.parse(value)));
+  handle('settings:preferences', value => engine.savePreferences(value));
+  ipcMain.on('window:guard', (event, active) => {
+    if (isTrusted(event) && event.sender === mainWindow?.webContents) guardClose = active === true;
+  });
+  ipcMain.on('window:continue-close', event => {
+    if (!isTrusted(event) || event.sender !== mainWindow?.webContents) return;
+    guardClose = false;
+    app.quit();
+  });
   handle('settings:auto-answer', value => engine.setAutoAnswer(z.boolean().parse(value)));
   handle('session:new', () => engine.newSession());
   handle('session:end', () => engine.endSession());
@@ -244,7 +263,8 @@ let savedBeforeQuit = false;
 app.on('before-quit', event => {
   if (!engine || savedBeforeQuit) return;
   event.preventDefault();
-  if (quitting) return;
+  // 选择取消时不能提前停止会话、音频或快捷键。
+  if (quitting || requestClose()) return;
   quitting = true;
   globalShortcut.unregisterAll();
   void (async () => {

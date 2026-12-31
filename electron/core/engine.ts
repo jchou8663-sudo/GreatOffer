@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   ANSWER_LIMIT, TRANSCRIPT_LIMIT, emptySnapshot, type Answer, type AnswerRequest, type AudioSource,
-  type CaptureMode, type InterviewSession, type PendingQuestion, type Snapshot, type SettingsInput,
+  type CaptureMode, type InterviewSession, type PendingQuestion, type Snapshot, type SettingsInput, type Preferences,
 } from '../../src/shared/types';
 import { modelEndpoint } from '../../src/shared/validation';
 import { createDemoSession } from '../../src/shared/demo';
@@ -43,9 +43,12 @@ export class Engine {
   notify(message: string) { this.state.notice = message; this.emit(); }
 
   async setAutoAnswer(enabled: boolean) {
-    await this.store.setAutoAnswer(enabled);
+    await this.savePreferences({ autoAnswer: enabled });
+  }
+  async savePreferences(patch: Preferences) {
+    await this.store.savePreferences(patch);
     this.state.settings = { ...this.store.settings };
-    if (!enabled) this.clearAutomaticQueue();
+    if (patch.autoAnswer === false) this.clearAutomaticQueue();
     this.emit();
   }
   async saveSettings(input: SettingsInput) {

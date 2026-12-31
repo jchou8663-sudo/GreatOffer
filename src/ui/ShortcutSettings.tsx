@@ -10,7 +10,7 @@ export function ShortcutSettings({ form, update, state }: {
   const keys = shortcutsFor(form);
   return <section className={styles.formSection}>
     <div className={styles.sectionHeading}>
-      <div><h2>快捷键</h2><p>保存后生效。全局提问仍需在本次采集的设置中手动开启。</p></div>
+      <div><h2>快捷键</h2><p>修改后自动保存。全局提问仍需在本次采集的设置中手动开启。</p></div>
       <button type="button" className={styles.secondary} onClick={() => update('shortcuts', defaultShortcuts)}>恢复默认快捷键</button>
     </div>
     <div className={styles.formGrid}>

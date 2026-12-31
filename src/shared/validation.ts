@@ -26,6 +26,10 @@ export const settingsSchema = z.object({
   resume: z.string().max(30000), jobDescription: z.string().max(10000),
   llmApiKey: z.string().trim().max(4096).optional(), asrApiKey: z.string().trim().max(4096).optional(),
 });
+// 自动保存只接受普通偏好，任何服务地址、密钥和个人资料都不能从这个入口写入。
+export const preferencesSchema = settingsSchema.pick({
+  answerLanguage: true, autoAnswer: true, asrLanguage: true, shortcuts: true,
+}).partial().strict();
 export const sourceSchema = z.enum(['system', 'mic']);
 export const idSchema = z.string().uuid();
 export const answerSchema = z.object({

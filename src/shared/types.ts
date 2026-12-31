@@ -19,6 +19,7 @@ export interface Settings {
 export type SettingsInput = Omit<Settings, 'llmKeySet' | 'asrKeySet'> & {
   llmApiKey?: string; asrApiKey?: string; asrAppKey?: string;
 };
+export type Preferences = Partial<Pick<Settings, 'answerLanguage' | 'autoAnswer' | 'asrLanguage' | 'shortcuts'>>;
 export interface Transcript { external?: boolean; id: string; text: string; source: AudioSource; at: number }
 export interface Latency {
   manualFirstMs?: number; asrMs?: number; queueMs?: number; firstTokenMs?: number; totalMs?: number; endToFirstMs?: number;
@@ -80,6 +81,10 @@ export interface DesktopAPI {
   snapshot(): Promise<Snapshot>;
   onSnapshot(callback: (state: StateUpdate) => void): () => void;
   saveSettings(settings: SettingsInput): Promise<Snapshot>;
+  savePreferences(patch: Preferences): Promise<void>;
+  setCloseGuard(active: boolean): void;
+  onCloseRequest(callback: () => void): () => void;
+  continueClose(): void;
   setAutoAnswer(enabled: boolean): Promise<void>;
   newSession(): Promise<void>;
   endSession(): Promise<void>;

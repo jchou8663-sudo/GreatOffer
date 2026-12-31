@@ -15,7 +15,8 @@ export function usePreference(key: string, initial: number, min: number, max: nu
   function update(n: number) {
     const next = clamp(n);
     setValue(next);
-    try { localStorage.setItem(key, String(next)); } catch { /* 当前窗口仍可调整。 */ }
+    try { localStorage.setItem(key, String(next)); return true; }
+    catch { return false; } // 当前窗口仍可调整。
   }
   return [value, update] as const;
 }

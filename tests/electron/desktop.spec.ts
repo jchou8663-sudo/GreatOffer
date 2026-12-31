@@ -66,8 +66,8 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     await page.getByLabel('模型名称', { exact: true }).fill('local-test-model');
     await page.getByLabel('API 密钥', { exact: true }).fill('test-only-no-external-service');
     await page.getByLabel('显示或隐藏悬浮窗').selectOption('CommandOrControl+Alt+J');
-    await page.getByRole('button', { name: '保存设置', exact: true }).click();
-    await expect(page.getByRole('button', { name: '已保存', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '保存回答模型配置', exact: true }).click();
+    await expect(page.getByRole('button', { name: '保存全部', exact: true })).toHaveCount(0);
     const toggleKeys = () => app.evaluate(({ globalShortcut }) =>
       ['CommandOrControl+Shift+Space', 'CommandOrControl+Alt+J'].map(key => globalShortcut.isRegistered(key)));
     expect(await toggleKeys()).toEqual([false, true]);
@@ -80,8 +80,8 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [file] })) as any; }, resumeFile);
     await page.getByRole('button', { name: '导入文件', exact: true }).click();
     await expect(page.getByLabel(/简历内容/)).toHaveValue('我负责订单服务与幂等设计');
-    await page.getByRole('button', { name: '保存设置', exact: true }).click();
-    await expect(page.getByRole('button', { name: '已保存', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '保存全部', exact: true }).click();
+    await expect(page.getByRole('button', { name: '保存全部', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '练习工作台', exact: true }).click();
     await page.getByLabel('输入面试问题').fill('如何实现幂等性？');
     await page.getByRole('button', { name: /生成回答/ }).click();
@@ -168,6 +168,59 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
   } finally {
     await app.close().catch(() => {});
     await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('设置未保存时关闭窗口和退出应用会先确认，取消可继续编辑，保存后再退出', async () => {
+  test.skip(process.platform === 'linux' && !process.env.DISPLAY, '需要 DISPLAY 或 xvfb-run');
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'interview-settings-'));
+  const args = ['--password-store=basic', '--disable-gpu', path.resolve(process.env.INTERVIEW_PACKAGED_ASAR || '.')];
+  if (process.env.INTERVIEW_TEST_NO_SANDBOX === '1') args.unshift('--no-sandbox');
+  const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  env.INTERVIEW_TEST_USER_DATA = directory;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const instance = await electron.launch({ args, env });
+  try {
+    const page = await instance.firstWindow();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await page.getByRole('button', { name: /服务与设置/ }).click();
+    const model = page.getByLabel('模型名称', { exact: true });
+    const secret = page.getByLabel('API 密钥', { exact: true });
+    await model.fill('unsaved-model');
+    await secret.fill('test-only-draft');
+    await page.getByLabel('回答语言').selectOption('en');
+    await expect(page.getByText('回答语言已自动保存', { exact: true })).toBeVisible();
+    const readSettings = () => readFile(path.join(directory, 'settings.json'), 'utf8');
+    const before = await readSettings();
+    expect(before).not.toMatch(/unsaved-model|test-only-draft/);
+    expect(JSON.parse(before).settings.answerLanguage).toBe('en');
+    expect((await page.evaluate(() => window.desktop!.snapshot())).settings.llmKeySet).toBe(false);
+    await instance.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    const prompt = page.getByRole('dialog');
+    await expect(prompt).toContainText('回答模型 API 密钥');
+    await expect(prompt).not.toContainText('test-only-draft');
+    await page.screenshot({ path: 'test-results/settings-close.png' });
+    await button('取消').click();
+    await expect(secret).toHaveValue('test-only-draft');
+    await instance.evaluate(({ app }) => app.quit());
+    await expect(prompt).toBeVisible();
+    await button('取消').click();
+    await expect(model).toHaveValue('unsaved-model');
+    await model.fill('saved-on-quit');
+    await instance.evaluate(({ app }) => app.quit());
+    await expect(prompt).toBeVisible();
+    const closed = instance.waitForEvent('close');
+    await button('保存并继续').click();
+    await closed;
+    const after = await readSettings();
+    expect(JSON.parse(after).settings).toMatchObject({ model: 'saved-on-quit', answerLanguage: 'en' });
+    expect(after).not.toContain('test-only-draft');
+  } finally {
+    if (instance.windows().length) {
+      await instance.evaluate(({ app }) => app.exit(0)).catch(() => {});
+      await instance.close().catch(() => {});
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });

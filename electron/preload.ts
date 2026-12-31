@@ -9,6 +9,14 @@ const api: DesktopAPI = {
     return () => ipcRenderer.removeListener('state:changed', listener);
   },
   saveSettings: input => ipcRenderer.invoke('settings:save', input),
+  savePreferences: patch => ipcRenderer.invoke('settings:preferences', patch),
+  setCloseGuard: active => ipcRenderer.send('window:guard', active),
+  onCloseRequest: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('window:request-close', listener);
+    return () => ipcRenderer.removeListener('window:request-close', listener);
+  },
+  continueClose: () => ipcRenderer.send('window:continue-close'),
   setAutoAnswer: enabled => ipcRenderer.invoke('settings:auto-answer', enabled),
   newSession: () => ipcRenderer.invoke('session:new'),
   endSession: () => ipcRenderer.invoke('session:end'),

@@ -8,6 +8,11 @@ const emit = () => listeners.forEach(callback => callback({ ...preview }));
 const desktopOnly = async (): Promise<never> => { throw new Error('此功能需要桌面版。请运行 npm run dev 启动 Electron。'); };
 const browserAPI: DesktopAPI = {
   snapshot: async () => preview,
+  setCloseGuard: () => {}, onCloseRequest: () => () => {}, continueClose: () => {},
+  savePreferences: async patch => {
+    preview = { ...preview, settings: { ...preview.settings, ...patch } };
+    emit();
+  },
   onSnapshot: callback => { listeners.add(callback); return () => listeners.delete(callback); },
   demo: async () => {
     const session = createDemoSession();

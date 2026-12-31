@@ -51,7 +51,7 @@ test('settings validate endpoints and keep preview credentials off storage', asy
   await expect(appKey).toHaveAttribute('type', 'password');
   await expect(token).toHaveAttribute('type', 'password');
   await token.fill('draft-token');
-  await page.getByRole('button', { name: '保存设置', exact: true }).click();
+  await page.getByRole('button', { name: '保存全部', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('首次配置请同时填写阿里云 AppKey');
   await appKey.fill('draft-appkey');
   await provider.selectOption('deepgram');
@@ -68,12 +68,13 @@ test('settings validate endpoints and keep preview credentials off storage', asy
   await expect(token).toHaveValue('');
   await expect(deepgramKey).toHaveCount(0);
   await address.fill('http://untrusted.example/v1');
-  await page.getByRole('button', { name: '保存设置', exact: true }).click();
+  await page.getByRole('button', { name: '保存全部', exact: true }).click();
   await expect(page.getByText(/服务地址须使用 HTTPS/)).toBeVisible();
   await page.getByRole('button', { name: '个人背景', exact: true }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
   await expect(page.getByRole('heading', { name: '让回答与你有关' })).toBeVisible();
   await page.getByLabel(/简历内容/).fill('负责后端订单系统');
-  await page.getByRole('button', { name: '保存设置', exact: true }).click();
+  await page.getByRole('button', { name: '保存全部', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('此功能需要桌面版');
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
 });
@@ -99,7 +100,7 @@ test('阿里云可单独换发 Token，更换项目需重新填 Token，切换�
   const saves = () => page.evaluate(() => (window as unknown as { asrSaves: SettingsInput[] }).asrSaves);
   await page.goto('/');
   await page.getByRole('button', { name: /服务与设置/ }).click();
-  const save = page.getByRole('button', { name: '保存设置', exact: true });
+  const save = page.getByRole('button', { name: '保存语音转写配置', exact: true });
   const appKey = page.getByLabel('阿里云 AppKey');
   const token = page.getByLabel('阿里云临时 Token');
   await expect(appKey).toHaveValue('');

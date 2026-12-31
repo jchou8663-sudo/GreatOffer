@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
-import { Activity, Check, FileUp, KeyRound, LockKeyhole, Save, Server, Volume2 } from 'lucide-react';
+import { useEffect, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
+import { Check, FileUp, LockKeyhole, Save, Undo2 } from 'lucide-react';
 import { api, isDesktop } from '../api';
-import { modelEndpoint, settingsSchema } from '../shared/validation';
-import { DEFAULT_SETTINGS, ZHIPU, type SettingsInput, type Snapshot } from '../shared/types';
+import { modelEndpoint, preferencesSchema, settingsSchema } from '../shared/validation';
+import { DEFAULT_SETTINGS, ZHIPU, type SettingsInput, type Preferences, type Snapshot } from '../shared/types';
+import { ServiceSection, SecretInput, type Service } from './ServiceSection';
+import { useSettingsGuard, type SettingsGuard } from './SettingsGuard';
 import { ShortcutSettings } from './ShortcutSettings';
 import styles from './App.module.css';
 import local from './Settings.module.css';
 
 export type ContextDraft = Pick<SettingsInput, 'resume' | 'jobDescription'>;
-type Service = 'llm' | 'asr';
 const fieldSelectors: Record<string, string> = {
   baseUrl: '#base-url', model: '#model', asrModel: '#asr-model',
   llmApiKey: '#llm-key', asrAppKey: '#asr-app-key', asrApiKey: '#asr-token, #asr-key',
@@ -23,49 +24,19 @@ function focusField(form: HTMLFormElement | null, selector?: string) {
 }
 
 interface SettingsProps {
+  ref?: Ref<SettingsGuard>;
   state: Snapshot;
   contextOnly: boolean;
   target?: Service;
   draft?: ContextDraft;
   setDraft: Dispatch<SetStateAction<ContextDraft | undefined>>;
   font: number;
-  setFont: (value: number) => void;
+  setFont: (value: number) => boolean;
   onError: (error: unknown) => void;
   onSaved: (changed: Service[]) => void;
 }
 
-function ServiceProbe({ kind, configured, dirty }: { kind: Service; configured: boolean; dirty: boolean }) {
-  const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; message: string }>();
-  const model = kind === 'llm';
-  const reason = !isDesktop ? '请在桌面版中测试连接。' : dirty ? '请先保存更改，再测试连接。'
-    : !configured ? '请先填写并保存凭据。' : '';
-  async function probe() {
-    if (testing || reason) return;
-    setTesting(true);
-    setResult(undefined);
-    try {
-      // 只传服务名，主进程从已保存的配置读取凭据。
-      const ms = await api.probe(kind);
-      setResult({ ok: true, message: `连接成功 · ${model ? '首字' : '握手'} ${Math.round(ms)} ms` });
-    } catch (error) {
-      const message = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': Error: /, '');
-      setResult({ ok: false, message });
-    } finally { setTesting(false); }
-  }
-  return <div className={local.probe}>
-    <button type="button" className={styles.secondary} disabled={testing || !!reason}
-      aria-label={model ? '测试回答模型连接' : '测试语音转写连接'} onClick={() => void probe()}>
-      <Activity size={16} />{testing ? '测试中…' : '测试连接'}
-    </button>
-    <div>
-      <p>{model ? '仅发送固定测试文本。' : '仅验证转写服务握手，不上传音频。'}使用已保存配置发起真实请求，可能产生费用。</p>
-      <p role="status" className={reason || !result ? '' : result.ok ? local.success : local.failure}>{reason || result?.message}</p>
-    </div>
-  </div>;
-}
-
-export function SettingsPage({ state, contextOnly, target, draft, setDraft, font, setFont, onError, onSaved }: SettingsProps) {
+export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft, font, setFont, onError, onSaved }: SettingsProps) {
   const content = draft ?? state.settings;
   const [form, setForm] = useState<SettingsInput>({ ...state.settings });
   const [llmKey, setLlmKey] = useState('');
@@ -74,7 +45,15 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
   const [clearLlm, setClearLlm] = useState(false);
   const [clearAsr, setClearAsr] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [preference, setPreference] = useState<Preferences>();
+  const [feedback, setFeedback] = useState('');
+  const feedbackTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(feedbackTimer.current), []);
+  function report(message: string) {
+    clearTimeout(feedbackTimer.current);
+    setFeedback(message);
+    feedbackTimer.current = setTimeout(() => setFeedback(''), 2400);
+  }
   const [errors, setErrors] = useState<Record<string, string>>({});
   const formElement = useRef<HTMLFormElement>(null);
   useEffect(() => {
@@ -82,17 +61,17 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
     focusField(formElement.current, target === 'llm' ? fieldSelectors.llmApiKey : '#asr-app-key, #asr-key');
   }, [target, contextOnly]);
   function editBackground(key: keyof ContextDraft, value: string) {
-    // 草稿只交给 App 暂存，切换到其他页面时不落盘，也不参与模型请求。
+    // 只有明确保存的个人资料才能参与模型请求。
     setDraft(current => {
       const { resume, jobDescription } = current ?? state.settings;
       const next = { resume, jobDescription, [key]: value };
       return next.resume === state.settings.resume && next.jobDescription === state.settings.jobDescription ? undefined : next;
     });
-    setSaved(false);
+    setFeedback('');
   }
-  const update = <K extends keyof SettingsInput>(key: K, value: SettingsInput[K]) => {
+  const update = <K extends 'baseUrl' | 'model' | 'asrProvider' | 'asrModel'>(key: K, value: SettingsInput[K]) => {
     setForm(f => ({ ...f, [key]: value }));
-    setSaved(false);
+    setFeedback('');
     if (errors[key]) setErrors(old => { const next = { ...old }; delete next[key]; return next; });
   };
   const changedService = modelEndpoint(form.baseUrl) !== modelEndpoint(state.settings.baseUrl);
@@ -101,9 +80,61 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
   const isAliyun = form.asrProvider === 'aliyun';
   const changedAsr = form.asrProvider !== state.settings.asrProvider;
   const hasAsrKey = state.settings.asrKeySet && !changedAsr;
-  const llmDirty = !!llmKey || clearLlm || form.baseUrl !== state.settings.baseUrl || form.model !== state.settings.model;
-  const asrDirty = !!asrKey || !!asrAppKey || clearAsr || changedAsr ||
-    form.asrModel !== state.settings.asrModel || form.asrLanguage !== state.settings.asrLanguage;
+  const modelChanged = form.baseUrl !== state.settings.baseUrl || form.model !== state.settings.model;
+  const transcriptionChanged = changedAsr || form.asrModel !== state.settings.asrModel;
+  const llmDirty = !!llmKey || clearLlm || modelChanged;
+  const asrDirty = !!asrKey || !!asrAppKey || clearAsr || transcriptionChanged;
+  const changes = (contextOnly ? [
+    content.resume !== state.settings.resume && '个人简历',
+    content.jobDescription !== state.settings.jobDescription && '岗位描述与练习目标',
+  ] : [
+    modelChanged && '模型地址或名称',
+    (!!llmKey || clearLlm) && '回答模型 API 密钥',
+    transcriptionChanged && '语音转写服务或模型',
+    (!!asrKey || !!asrAppKey || clearAsr) && '语音转写凭据',
+  ]).filter((item): item is string => !!item);
+  const busy = saving || !!preference;
+  const guard = useSettingsGuard(ref, changes, busy);
+  const temporary = isDesktop && state.secretStorage === 'memory';
+  const preferences = { ...state.settings, ...preference };
+
+  function reset() {
+    setDraft(undefined);
+    setForm({ ...state.settings });
+    setLlmKey(''); setClearLlm(false);
+    updateAsrCredentials('', '');
+    setErrors({});
+    onSaved([]);
+  }
+  function resize(value: number) {
+    if (setFont(value)) report('字号已自动保存');
+    else onError('无法保存字号，本次调整仅对当前窗口有效。');
+  }
+  async function savePreference(patch: Preferences) {
+    if (busy) return;
+    const parsed = preferencesSchema.safeParse(patch);
+    if (!parsed.success) {
+      setFeedback('');
+      setErrors(old => ({ ...old, shortcuts: parsed.error.issues[0].message }));
+      return;
+    }
+    if (patch.autoAnswer === false) {
+      const count = state.queue.filter(item => !item.manual).length;
+      if (count && !window.confirm('关闭自动回答将清除 ' + count + ' 个自动待答问题，是否继续？')) return;
+    }
+    if (patch.shortcuts) setErrors(({ shortcuts, ...rest }) => rest);
+    setPreference(parsed.data);
+    setFeedback('');
+    try {
+      await api.savePreferences(parsed.data);
+      onSaved(patch.asrLanguage && state.settings.asrProvider === 'deepgram' ? ['asr'] : []);
+      const label = patch.shortcuts ? '快捷键' : patch.answerLanguage ? '回答语言' : patch.asrLanguage ? '识别语言' : '自动回答';
+      report(isDesktop ? label + '已自动保存' : '仅本次预览有效');
+    } catch (error) {
+      guard.cancel();
+      onError(error);
+    } finally { setPreference(undefined); }
+  }
   function changeService(value: string) {
     // 用户输入了新密钥之后再改地址时，也不能将输入框里的密钥带到其他服务。
     if (modelEndpoint(value) !== modelEndpoint(form.baseUrl)) {
@@ -121,7 +152,7 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
     setAsrAppKey(appKey);
     setAsrKey(key);
     setClearAsr(clear);
-    setSaved(false);
+    setFeedback('');
     setErrors(({ asrAppKey, asrApiKey, ...rest }) => rest);
   }
   function changeAsrProvider(provider: SettingsInput['asrProvider']) {
@@ -130,63 +161,87 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
     update('asrProvider', provider);
     if (provider === 'aliyun' && !form.asrModel.trim()) update('asrModel', state.settings.asrModel);
   }
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (saving) return;
-    const appKey = isAliyun && !clearAsr ? asrAppKey.trim() : '';
-    const token = clearAsr ? '' : asrKey.trim();
-    // 保存接口接收整份设置。另一页的字段取最新已保存值，避免用草稿或打开页面时的旧值覆盖。
-    const input = contextOnly ? { ...state.settings, resume: content.resume, jobDescription: content.jobDescription } : {
-      ...form,
-      resume: state.settings.resume,
-      jobDescription: state.settings.jobDescription,
-      llmApiKey: clearLlm ? '' : llmKey.trim() || (changedService ? '' : undefined),
-      asrApiKey: token || (clearAsr || changedAsr ? '' : undefined),
-      ...(appKey ? { asrAppKey: appKey } : {}),
+  async function save(scope: Service | 'all' = 'all') {
+    if (busy) return false;
+    const model = !contextOnly && llmDirty && scope !== 'asr';
+    const asr = !contextOnly && asrDirty && scope !== 'llm';
+    const appKey = asr && isAliyun && !clearAsr ? asrAppKey.trim() : '';
+    const token = asr && !clearAsr ? asrKey.trim() : '';
+    // 以最新已保存设置为底，只合入本次明确选中的部分。留空保留原凭据，显式空串移除。
+    const input = {
+      ...state.settings,
+      ...(contextOnly ? { resume: content.resume, jobDescription: content.jobDescription } : {}),
+      ...(model ? {
+        baseUrl: form.baseUrl, model: form.model,
+        llmApiKey: clearLlm ? '' : llmKey.trim() || (changedService ? '' : undefined),
+      } : {}),
+      ...(asr ? {
+        asrProvider: form.asrProvider, asrModel: form.asrModel,
+        asrApiKey: token || (clearAsr || changedAsr ? '' : undefined),
+        ...(appKey ? { asrAppKey: appKey } : {}),
+      } : {}),
     };
     const parsed = settingsSchema.safeParse(input);
     const issues: Record<string, string> = parsed.success ? {} : Object.fromEntries(parsed.error.issues.map(issue => [String(issue.path[0]), issue.message]));
+    if (issues.model) issues.model = '请填写模型名称。';
+    if (issues.asrModel) issues.asrModel = '请填写转写模型。';
     if (isAliyun && token && !appKey && !hasAsrKey) issues.asrAppKey = '首次配置请同时填写阿里云 AppKey。';
     if (appKey && !token) issues.asrApiKey = '填写 AppKey 时请同时填写临时 Token。';
+    setErrors(old => {
+      const next = { ...old };
+      if (model) { delete next.baseUrl; delete next.model; }
+      if (asr) { delete next.asrModel; delete next.asrAppKey; delete next.asrApiKey; }
+      return { ...next, ...issues };
+    });
     if (!parsed.success || Object.keys(issues).length) {
-      setErrors(issues);
       focusField(formElement.current, fieldSelectors[Object.keys(issues)[0]]);
-      return;
+      return false;
     }
-    if (!contextOnly && state.queue.length) {
-      // 与 Engine.saveSettings 一致。关闭自动回答保留手动题，更换服务或删除模型密钥会清空整队。
-      const clearAll = changedService || parsed.data.llmApiKey === '';
-      const count = clearAll ? state.queue.length : parsed.data.autoAnswer ? 0 : state.queue.filter(item => !item.manual).length;
-      const reason = changedService ? '更换模型服务地址' : clearAll ? '移除模型密钥' : '关闭自动回答';
-      if (count && !window.confirm(`${reason}将清除 ${count} 个${clearAll ? '' : '自动'}待答问题，是否继续保存？`)) return;
+    if (model && state.queue.length && (changedService || parsed.data.llmApiKey === '')) {
+      const reason = changedService ? '更换模型服务地址' : '移除模型密钥';
+      if (!window.confirm(reason + '将清除 ' + state.queue.length + ' 个待答问题，是否继续保存？')) return false;
     }
-    const changed: Service[] = [];
-    if (!contextOnly && llmDirty) changed.push('llm');
-    if (!contextOnly && asrDirty) changed.push('asr');
-    setErrors({}); setSaving(true);
+    setSaving(true);
+    setFeedback('');
     try {
-      const snapshot = await api.saveSettings(parsed.data);
-      if (contextOnly) setDraft(current => current === draft ? undefined : current);
-      else {
-        setForm({ ...snapshot.settings });
-        setLlmKey(''); setAsrKey(''); setAsrAppKey(''); setClearLlm(false); setClearAsr(false);
+      const { settings } = await api.saveSettings(parsed.data);
+      const changed: Service[] = [];
+      if (contextOnly) setDraft(undefined);
+      if (model) {
+        setForm(old => ({ ...old, model: settings.model, baseUrl: settings.baseUrl }));
+        setLlmKey(''); setClearLlm(false);
+        changed.push('llm');
       }
-      setSaved(true); onSaved(changed);
-    } catch (error) { onError(error); } finally { setSaving(false); }
+      if (asr) {
+        setForm(old => ({ ...old, asrProvider: settings.asrProvider, asrModel: settings.asrModel }));
+        updateAsrCredentials('', '');
+        changed.push('asr');
+      }
+      onSaved(changed);
+      const transient = temporary && (parsed.data.llmApiKey || parsed.data.asrApiKey);
+      const label = contextOnly ? '个人背景' : scope === 'llm' ? '回答模型' : scope === 'asr' ? '语音转写' : '配置';
+      report(transient ? '密钥仅本次有效' : label + '已保存');
+      return true;
+    } catch (error) {
+      guard.cancel();
+      onError(error);
+      return false;
+    } finally { setSaving(false); }
   }
   async function importFile() {
     setSaving(true);
     try { const text = await api.importResume(); if (text !== null) editBackground('resume', text); }
-    catch (error) { onError(error); } finally { setSaving(false); }
+    catch (error) { guard.cancel(); onError(error); } finally { setSaving(false); }
   }
-  return <form className={`${styles.settingsPage} ${local.page}`} onSubmit={save} ref={formElement}>
+  return <form className={`${styles.settingsPage} ${local.page}`} noValidate onSubmit={event => event.preventDefault()} ref={formElement}>
     <div className={`${styles.pageHeading} ${local.heading}`}>
       <div>
         <h1>{contextOnly ? '让回答与你有关' : '连接你的 AI 服务'}</h1>
-        <p>{contextOnly ? (draft ? '草稿尚未保存，切换页面会保留，退出应用后丢弃。' : '简历与岗位信息会作为每次回答的参考资料。') : '使用你自己的服务账号，按服务商的实际用量计费。'}</p>
+        <p>{contextOnly ? '保存后，简历与岗位信息会作为每次回答的参考资料。' : '服务配置需手动保存，语言、字号、自动回答和快捷键会自动保存。'}</p>
       </div>
-      <button className={styles.primary} disabled={saving} type="submit">{saved ? <Check size={16} /> : <Save size={16} />}{saving ? '保存中…' : saved ? '已保存' : '保存设置'}</button>
+      <span className={local.feedback} role="status">{busy ? '处理中…' : feedback && <><Check size={16} />{feedback}</>}</span>
     </div>
+    <div className={local.scroll}>
     <fieldset className={local.fields} disabled={saving}>
     {contextOnly ? <>
       <section className={styles.formSection}>
@@ -207,13 +262,8 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
       </section>
       <p className={styles.smallNote}>点击保存后，简历和岗位信息会保存在本机。生成回答时，已保存的内容会发送给你配置的模型服务。</p>
     </> : <>
-      <section className={styles.formSection}>
-        <div className={styles.sectionHeading}>
-          <div><h2><Server size={18} />回答模型</h2><p>选择智谱预设，或填写兼容 OpenAI 的服务地址和模型名称。</p></div>
-          <span className={hasCurrentKey && !llmDirty ? styles.statusReady : styles.statusNeutral}>
-            {llmDirty ? '待保存' : hasCurrentKey ? '密钥已配置' : '待配置'}
-          </span>
-        </div>
+      <ServiceSection kind="llm" configured={hasCurrentKey} dirty={llmDirty} temporary={temporary}
+        busy={busy} onSave={() => void save('llm')}>
         <div className={styles.modelPresets} role="group" aria-label="智谱预设">
           {[ZHIPU.model, ZHIPU.lightModel].map(model => <button key={model} type="button" className={styles.secondary}
             aria-pressed={isZhipu && form.model === model} onClick={() => selectZhipu(model)}>
@@ -235,17 +285,14 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
           </div>
         </div>
         {changedService && state.settings.llmKeySet && <p className={styles.fieldError} role="status">服务地址已变更。请填写新服务的密钥，留空保存将清除旧密钥。</p>}
-        <label htmlFor="llm-key">API 密钥</label><div className={styles.keyInput}><KeyRound size={16} /><input id="llm-key" type="password" autoComplete="new-password" value={llmKey} maxLength={4096} onChange={e => { setLlmKey(e.target.value); setClearLlm(false); setSaved(false); }} placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : '输入模型服务的 API Key'} /></div>
-        {hasCurrentKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm} onChange={e => { setClearLlm(e.target.checked); setSaved(false); }} />保存时移除现有模型密钥</label>}
-        <ServiceProbe key={llmDirty ? 'llm-draft' : 'llm'} kind="llm" configured={hasCurrentKey} dirty={llmDirty} />
-      </section>
-      <section className={styles.formSection}>
-        <div className={styles.sectionHeading}>
-          <div><h2><Volume2 size={18} />实时语音转写</h2><p>系统声音和麦克风分别识别。</p></div>
-          <span className={hasAsrKey && !asrDirty ? styles.statusReady : styles.statusNeutral}>
-            {asrDirty ? '待保存' : hasAsrKey ? '凭据已配置' : '待配置'}
-          </span>
-        </div>
+        <label htmlFor="llm-key">API 密钥</label>
+        <SecretInput id="llm-key" value={llmKey} onChange={value => { setLlmKey(value); setClearLlm(false); setFeedback(''); }}
+          placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : '输入模型服务的 API Key'} />
+        {hasCurrentKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm}
+          onChange={e => { setClearLlm(e.target.checked); setLlmKey(''); setFeedback(''); }} />保存时移除现有模型密钥</label>}
+      </ServiceSection>
+      <ServiceSection kind="asr" language={state.settings.asrLanguage} configured={hasAsrKey} dirty={asrDirty} temporary={temporary}
+        busy={busy} onSave={() => void save('asr')}>
         <label htmlFor="asr-provider">转写服务</label>
         <select id="asr-provider" value={form.asrProvider} disabled={!!state.captureMode || saving}
           onChange={e => changeAsrProvider(e.target.value as SettingsInput['asrProvider'])}>
@@ -259,16 +306,14 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
           <div className={styles.formGrid}>
             <div>
               <label htmlFor="asr-app-key">阿里云 AppKey</label>
-              <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-app-key" type="password" autoComplete="new-password"
-                maxLength={256} value={asrAppKey} onChange={e => updateAsrCredentials(e.target.value, asrKey)}
-                placeholder={hasAsrKey ? '留空保留原项目' : '输入项目 AppKey'} /></div>
+              <SecretInput id="asr-app-key" maxLength={256} value={asrAppKey} onChange={value => updateAsrCredentials(value, asrKey)}
+                placeholder={hasAsrKey ? '留空保留原项目' : '输入项目 AppKey'} />
               {errors.asrAppKey && <p className={styles.fieldError} role="alert">{errors.asrAppKey}</p>}
             </div>
             <div>
               <label htmlFor="asr-token">阿里云临时 Token</label>
-              <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-token" type="password" autoComplete="new-password"
-                maxLength={4096} value={asrKey} onChange={e => updateAsrCredentials(asrAppKey, e.target.value)}
-                placeholder={hasAsrKey ? '留空保留现有 Token' : '输入临时 Token'} /></div>
+              <SecretInput id="asr-token" value={asrKey} onChange={value => updateAsrCredentials(asrAppKey, value)}
+                placeholder={hasAsrKey ? '留空保留现有 Token' : '输入临时 Token'} />
               {errors.asrApiKey && <p className={styles.fieldError} role="alert">{errors.asrApiKey}</p>}
               <small>Token 过期后只需更新此项。请勿填写 AccessKey Secret。</small>
             </div>
@@ -283,7 +328,7 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
             </div>
             <div>
               <label htmlFor="asr-language">识别语言</label>
-              <select id="asr-language" value={form.asrLanguage} onChange={e => update('asrLanguage', e.target.value)}>
+              <select id="asr-language" value={preferences.asrLanguage} disabled={!!preference} onChange={e => void savePreference({ asrLanguage: e.target.value })}>
                 <option value="zh-CN">中文普通话</option>
                 <option value="en-US">英语</option>
                 <option value="multi">多语言（需模型支持）</option>
@@ -292,42 +337,51 @@ export function SettingsPage({ state, contextOnly, target, draft, setDraft, font
             </div>
           </div>
           <label htmlFor="asr-key">Deepgram API 密钥</label>
-          <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-key" type="password" autoComplete="new-password"
-            maxLength={4096} value={asrKey} onChange={e => updateAsrCredentials('', e.target.value)}
-            placeholder={hasAsrKey ? '已配置，留空保留现有密钥' : '输入 Deepgram API Key'} /></div>
+          <SecretInput id="asr-key" value={asrKey} onChange={value => updateAsrCredentials('', value)}
+            placeholder={hasAsrKey ? '已配置，留空保留现有密钥' : '输入 Deepgram API Key'} />
         </>}
         {hasAsrKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearAsr}
           onChange={e => updateAsrCredentials('', '', e.target.checked)} />保存时移除现有转写凭据</label>}
-        <ServiceProbe key={asrDirty ? 'asr-draft' : 'asr'} kind="asr" configured={hasAsrKey} dirty={asrDirty} />
-      </section>
+      </ServiceSection>
+      <fieldset className={local.fields} disabled={!!preference}>
       <section className={styles.formSection}>
         <h2>回答偏好</h2>
         <div className={styles.formGrid}>
           <div>
             <label htmlFor="answer-language">回答语言</label>
-            <select id="answer-language" value={form.answerLanguage} onChange={e => update('answerLanguage', e.target.value as 'zh' | 'en')}>
+            <select id="answer-language" value={preferences.answerLanguage} onChange={e => void savePreference({ answerLanguage: e.target.value as 'zh' | 'en' })}>
               <option value="zh">中文</option><option value="en">English</option>
             </select>
           </div>
           <div>
-            <label className={styles.checkLabel}><input type="checkbox" checked={form.autoAnswer}
-              onChange={e => update('autoAnswer', e.target.checked)} />检测到问题时自动生成回答</label>
+            <label className={styles.checkLabel}><input type="checkbox" checked={preferences.autoAnswer}
+              onChange={e => void savePreference({ autoAnswer: e.target.checked })} />检测到问题时自动生成回答</label>
             <small>使用停顿和问句关键词判断。默认关闭，双路采集时仅响应系统声音。</small>
           </div>
         </div>
         <div className={local.fontSize}>
           <label htmlFor="reading-size">工作台字号</label>
           <input id="reading-size" type="range" min={14} max={24} step={1} value={font}
-            aria-valuetext={font + ' 像素'} onChange={e => setFont(e.target.valueAsNumber)} />
+            aria-valuetext={font + ' 像素'} onChange={e => resize(e.target.valueAsNumber)} />
           <output htmlFor="reading-size">{font} px</output>
-          <button type="button" className={styles.textButton} disabled={font === 16} onClick={() => setFont(16)}>恢复默认</button>
+          <button type="button" className={styles.textButton} disabled={font === 16} onClick={() => resize(16)}>恢复默认</button>
         </div>
         <p className={local.sample} style={{ fontSize: font }}>实时转写和参考回答的文字大小会立即更新。</p>
       </section>
-      <ShortcutSettings form={form} update={update} state={state} />
+      <ShortcutSettings form={preferences} update={(_, shortcuts) => void savePreference({ shortcuts })} state={state} />
+      </fieldset>
       {errors.shortcuts && <p className={styles.fieldError} role="alert">{errors.shortcuts}</p>}
-      <p className={styles.smallNote}><LockKeyhole size={15} />{state.secretStorage === 'encrypted' ? '密钥使用系统凭据加密，界面不会读取已保存的密钥。' : '当前系统没有可用的安全凭据存储。密钥仅在本次运行中保留，退出后需重新输入。'}</p>
+      <p className={styles.smallNote}><LockKeyhole size={15} />{!isDesktop ? '浏览器仅供预览，请使用桌面版保存服务配置。' : temporary ? '当前系统没有可用的安全凭据存储。密钥仅在本次运行中保留，退出后需重新输入。' : '密钥使用系统凭据加密，界面不会读取已保存的密钥。'}</p>
     </>}
     </fieldset>
+    </div>
+    {!!changes.length && <div className={local.bar} role="group" aria-label="未保存的修改">
+      <span>有未保存的修改</span>
+      <div className={local.actions}>
+        <button type="button" className={styles.secondary} disabled={busy} onClick={reset}><Undo2 size={16} />撤销修改</button>
+        <button type="button" className={styles.primary} disabled={busy} onClick={() => void save()}><Save size={16} />{saving ? '保存中…' : '保存全部'}</button>
+      </div>
+    </div>}
+    {guard.confirmation(() => save(), reset, temporary && !contextOnly && (!!llmKey || !!asrKey || !!asrAppKey))}
   </form>;
 }

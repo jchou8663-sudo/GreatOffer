@@ -92,8 +92,8 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
     const attachment = page.getByAltText('待发送的主屏幕截图');
     const snapshot = () => page.evaluate(() => window.desktop!.snapshot());
     async function save() {
-      await page.getByRole('button', { name: '保存设置', exact: true }).click();
-      await expect(page.getByRole('button', { name: '已保存', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '保存回答模型配置', exact: true }).click();
+      await expect(page.getByRole('button', { name: '保存全部', exact: true })).toHaveCount(0);
     }
     async function draft() {
       await question.fill('仅属于当前会话的草稿');

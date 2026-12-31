@@ -133,7 +133,7 @@ describe('转写服务凭据', () => {
     await store.saveSettings({ ...aliyun, llmApiKey: 'model-key', resume: '工作经历' });
     const before = JSON.parse(await readFile(file(), 'utf8'));
     const locked = await open(false);
-    await locked.setAutoAnswer(true);
+    await locked.savePreferences({ autoAnswer: true });
     expect(locked.keys.llm).toBe('');
     expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual({
       ...before, settings: { ...before.settings, autoAnswer: true },
@@ -141,6 +141,32 @@ describe('转写服务凭据', () => {
     const reopened = await open();
     expect(reopened.keys).toEqual(store.keys);
     expect(reopened.settings).toEqual({ ...store.settings, autoAnswer: true });
+  });
+
+  it('自动保存只接收普通偏好，拒绝密钥和服务配置，连续写入不覆盖其他字段', async () => {
+    const store = await open();
+    await store.saveSettings({ ...aliyun, llmApiKey: 'model-key' });
+    const before = await readFile(file(), 'utf8');
+    for (const extra of [{ llmApiKey: 'new' }, { asrApiKey: 'draft' }, { resume: 'draft' }, { baseUrl: config.baseUrl }]) {
+      await expect(store.savePreferences({ answerLanguage: 'en', ...extra })).rejects.toThrow();
+    }
+    expect(await readFile(file(), 'utf8')).toBe(before);
+    await Promise.all([store.savePreferences({ answerLanguage: 'en' }), store.savePreferences({ asrLanguage: 'multi' })]);
+    const reopened = await open();
+    expect(reopened.settings).toMatchObject({ answerLanguage: 'en', asrLanguage: 'multi' });
+    expect(reopened.keys).toEqual(store.keys);
+    expect(JSON.parse(await readFile(file(), 'utf8')).secrets).toEqual(JSON.parse(before).secrets);
+  });
+
+  it('凭据库不可用时，保存背景或更改另一服务不会误删未触及的密文', async () => {
+    const store = await open();
+    await store.saveSettings({ ...aliyun, llmApiKey: 'model-key' });
+    const locked = await open(false);
+    await locked.saveSettings({ ...locked.settings, resume: '新简历' });
+    expect((await open()).keys).toEqual(store.keys);
+    await locked.saveSettings({ ...locked.settings, llmApiKey: 'temporary-model-key' });
+    expect((await open()).keys).toEqual({ ...store.keys, llm: '' });
+    expect(await readFile(file(), 'utf8')).not.toContain('temporary-model-key');
   });
 
   it.each([true, false])('切换服务时清除原凭据，不跨服务复用，系统凭据可用=%s', async encrypted => {

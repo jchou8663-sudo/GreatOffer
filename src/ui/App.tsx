@@ -9,6 +9,7 @@ import { emptySnapshot, type StateUpdate, type Snapshot, type Answer, type Captu
 import { shortcutLabel, shortcutsFor, matchesShortcut } from '../shared/shortcuts';
 import { Overlay } from './Overlay';
 import { SettingsPage, type ContextDraft } from './Settings';
+import type { SettingsGuard } from './SettingsGuard';
 import { HistoryPage } from './HistoryPage';
 import { Composer, SplitPanels, usePreference } from './Workspace';
 import styles from './App.module.css';
@@ -27,6 +28,7 @@ export function App() {
   const [page, setPage] = useState<Page>('workspace');
   const [target, setTarget] = useState<'llm' | 'asr'>();
   const [contextDraft, setContextDraft] = useState<ContextDraft>();
+  const settingsGuard = useRef<SettingsGuard>(null);
   const [drawer, setDrawer] = useState(false);
   const [font, setFont] = usePreference('reading-size', 16, 14, 24);
   const [error, setError] = useState('');
@@ -48,8 +50,19 @@ export function App() {
   const keys = shortcutsFor(settings);
   const keyLabel = shortcutLabel(keys.answer, state.platform);
   const autoPending = queue.filter(item => !item.manual).length;
-  function navigate(to: Page, field?: 'llm' | 'asr') {
+  function beforeLeaving(action: () => void) {
+    if (settingsGuard.current) settingsGuard.current.requestLeave(action);
+    else action();
+  }
+  useEffect(() => {
+    if (!isOverlay) return api.onCloseRequest?.(() => beforeLeaving(() => api.continueClose()));
+  }, [isOverlay]);
+  function showPage(to: Page, field?: 'llm' | 'asr') {
     setPage(to); setTarget(field); setDrawer(false);
+  }
+  function navigate(to: Page, field?: 'llm' | 'asr') {
+    if (to === page) showPage(to, field);
+    else beforeLeaving(() => showPage(to, field));
   }
   function configure(field: 'asr' | 'llm') { navigate('settings', field); }
   const { controls, stopAll, recording, preferredSource, captureButton, summary, mode, invalidateChecks } =
@@ -114,17 +127,19 @@ export function App() {
     return window.confirm((switching ? (active ? '切换将结束当前会话' : '切换会话') : '结束并保存会话') +
       (pending.length ? '，同时会' + pending.join('、') : '') + '。是否继续？');
   }
-  async function switchSession(action: () => Promise<void>) {
-    if (!confirmEnd(true)) return;
-    await stopAll();
-    await action();
-    clearDraft(); navigate('workspace');
+  function switchSession(action: () => Promise<void>) {
+    beforeLeaving(() => void perform(async () => {
+      if (!confirmEnd(true)) return;
+      await stopAll();
+      await action();
+      clearDraft(); showPage('workspace');
+    }));
   }
-  function newSession() { void perform(() => switchSession(() => api.newSession())); }
-  function demo() { void perform(() => switchSession(() => api.demo())); }
+  function newSession() { switchSession(() => api.newSession()); }
+  function demo() { switchSession(() => api.demo()); }
   function openSession(id: string) {
     if (session?.id === id) { navigate('workspace'); return; }
-    void perform(() => switchSession(() => api.openSession(id)));
+    switchSession(() => api.openSession(id));
   }
   function endSession() {
     if (!confirmEnd(false)) return;
@@ -244,7 +259,7 @@ export function App() {
             onSubmit={ask} onCapture={() => void perform(async () => setScreenshot(await api.captureScreen()))}
             onStop={() => void perform(() => api.cancelAnswer())} />}
         </div>}
-        {(page === 'settings' || page === 'context') && loaded && <SettingsPage state={state} contextOnly={page === 'context'} onError={onError}
+        {(page === 'settings' || page === 'context') && loaded && <SettingsPage ref={settingsGuard} state={state} contextOnly={page === 'context'} onError={onError}
           target={target} draft={contextDraft} setDraft={setContextDraft} font={font} setFont={setFont}
           onSaved={changed => { invalidateChecks(changed); setError(''); }} />}
         {page === 'history' && <HistoryPage state={state} busy={busy} onOpen={openSession}
