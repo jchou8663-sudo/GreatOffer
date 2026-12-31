@@ -1,9 +1,12 @@
 import WebSocket from 'ws';
 
-export interface ASRResult { text: string; final: boolean; speechFinal: boolean }
+export interface ASRResult { text: string; final: boolean; speechFinal: boolean; speechEnd?: number }
 export class DeepgramConnection {
   private socket?: WebSocket;
   private keepAlive?: ReturnType<typeof setInterval>;
+  private onFinal?: (error?: Error) => void;
+  private sentMs = 0;
+  private sentAt = 0;
   private closing = false;
   private errorReported = false;
   constructor(
@@ -18,14 +21,25 @@ export class DeepgramConnection {
       .forEach(([name, value]) => url.searchParams.set(name, value));
     this.closing = false;
     const socket = this.socket = new WebSocket(url, { headers: { Authorization: `Token ${key}` }, handshakeTimeout: 12000, maxPayload: 1_000_000, followRedirects: false });
+    let aliveAt = Date.now();
+    socket.on('pong', () => { aliveAt = Date.now(); });
     socket.on('message', raw => {
+      aliveAt = Date.now();
       try {
         const buffer = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
         if (buffer.byteLength > 1_000_000) return;
         const event = JSON.parse(buffer.toString());
         if (event.type === 'Results') {
-          const text = event.channel?.alternatives?.[0]?.transcript;
-          if (typeof text === 'string' && text.length <= 16000) this.onTranscript({ text, final: !!event.is_final, speechFinal: !!event.speech_final });
+          const alternative = event.channel?.alternatives?.[0];
+          const text = alternative?.transcript;
+          // 服务端词尾以音频起点为基准。用最近发出的 PCM 帧对齐本机时钟，缺少词时间时不伪造延迟。
+          const wordEnd = alternative?.words?.at(-1)?.end;
+          const speechEnd = Number.isFinite(wordEnd) && wordEnd >= 0 && wordEnd * 1000 <= this.sentMs && this.sentAt
+            ? Math.round(this.sentAt - this.sentMs + wordEnd * 1000) : undefined;
+          if (typeof text === 'string' && text.length <= 16000) {
+            this.onTranscript({ text, final: !!event.is_final, speechFinal: !!event.speech_final, speechEnd });
+            if (event.is_final && text.trim()) this.onFinal?.();
+          }
         } else if (event.type === 'UtteranceEnd') {
           this.onTranscript({ text: '', final: true, speechFinal: true });
         } else if (event.type === 'Error') this.fail('转写服务返回错误，请检查模型、语言及账户额度');
@@ -34,7 +48,7 @@ export class DeepgramConnection {
     socket.on('error', () => this.fail('转写连接失败，请检查网络、Deepgram 密钥与账户额度'));
     socket.on('close', () => {
       clearInterval(this.keepAlive);
-      if (!this.closing) this.fail('转写连接已断开，请停止采集后重新开始');
+      if (!this.closing) this.fail('转写连接已断开，请检查网络');
     });
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => { socket.off('open', open); socket.off('error', error); socket.off('close', close); };
@@ -44,22 +58,42 @@ export class DeepgramConnection {
       socket.once('open', open); socket.once('error', error); socket.once('close', close);
     });
     this.keepAlive = setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'KeepAlive' }));
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - aliveAt > 16000) { this.fail('转写连接超时，请检查网络'); return; }
+      socket.ping();
+      socket.send(JSON.stringify({ type: 'KeepAlive' }));
     }, 4000);
   }
 
   private fail(message: string) {
     if (this.closing || this.errorReported) return;
     this.errorReported = true;
+    this.onFinal?.(new Error(message));
     this.onError(message);
     this.socket?.terminate();
   }
   send(data: ArrayBuffer) {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.closing) return;
-    if (this.socket.bufferedAmount > 512000) { this.fail('音频发送积压，转写已停止，请检查网络后重新开始'); return; }
+    if (this.socket.bufferedAmount > 512000) { this.fail('音频发送积压，请检查网络'); return; }
+    this.sentAt = Date.now();
+    this.sentMs += data.byteLength / 32; // 16 kHz 单声道 PCM16 每毫秒 32 字节
     this.socket.send(Buffer.from(data), { binary: true });
   }
+  async finalize() {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN || this.closing) throw new Error('提问通道已断开');
+    if (this.onFinal) throw new Error('正在确认当前转写');
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => this.onFinal?.(new Error('当前语音尚未确认，请稍后重试或选段提问')), 2000);
+      this.onFinal = error => {
+        clearTimeout(timer); this.onFinal = undefined;
+        if (error) reject(error); else resolve();
+      };
+      socket.send(JSON.stringify({ type: 'Finalize' }));
+    });
+  }
   async stop() {
+    this.onFinal?.(new Error('采集已暂停，未发送当前问题'));
     this.closing = true;
     clearInterval(this.keepAlive);
     const socket = this.socket;

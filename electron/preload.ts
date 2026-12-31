@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopAPI, Snapshot } from '../src/shared/types';
+import type { DesktopAPI, StateUpdate } from '../src/shared/types';
 
 const api: DesktopAPI = {
   snapshot: () => ipcRenderer.invoke('state:get'),
   onSnapshot: callback => {
-    const listener = (_event: Electron.IpcRendererEvent, value: Snapshot) => callback(value);
+    const listener = (_event: Electron.IpcRendererEvent, value: StateUpdate) => callback(value);
     ipcRenderer.on('state:changed', listener);
     return () => ipcRenderer.removeListener('state:changed', listener);
   },
@@ -16,15 +16,22 @@ const api: DesktopAPI = {
   exportSession: () => ipcRenderer.invoke('session:export'),
   importResume: () => ipcRenderer.invoke('resume:import'),
   answer: request => ipcRenderer.invoke('answer:start', request),
+  cutQuestion: (sessionId, source) => ipcRenderer.invoke('answer:cut', { sessionId, source }),
+  resumeQueue: () => ipcRenderer.invoke('answer:resume'),
+  removeQueued: id => ipcRenderer.invoke('answer:remove', id),
+  probe: kind => ipcRenderer.invoke('service:probe', kind),
+  setCaptureMode: mode => ipcRenderer.invoke('audio:mode', mode),
   cancelAnswer: () => ipcRenderer.invoke('answer:cancel'),
   startAudio: source => ipcRenderer.invoke('audio:start', source),
   sendAudio: (source, data) => ipcRenderer.send('audio:data', source, data),
+  pauseSource: source => ipcRenderer.invoke('audio:pause', source),
   stopAudio: source => ipcRenderer.invoke('audio:stop', source),
   captureScreen: () => ipcRenderer.invoke('screen:capture'),
   toggleOverlay: () => ipcRenderer.invoke('overlay:toggle'),
   showMain: () => ipcRenderer.invoke('window:main'),
   demo: () => ipcRenderer.invoke('session:demo'),
   dismissNotice: () => ipcRenderer.invoke('notice:dismiss'),
+  enableShortcut: enabled => ipcRenderer.invoke('shortcut:enable', enabled),
   onAnswerShortcut: callback => {
     const listener = () => callback();
     ipcRenderer.on('shortcut:answer', listener);

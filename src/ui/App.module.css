@@ -243,3 +243,28 @@
   .errorBanner { padding: 4px 16px; font-size: 11px; }.toast { position: fixed; bottom: 20px; width: max-content; max-width: 90vw; }
 }
 @media (prefers-reduced-motion: reduce) { :global(*), :global(*::before), :global(*::after) { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+.tools, .readOnly, .queue, .metrics, .shortcut {
+  display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted);
+}
+.tools { padding: 0 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.tools button { font-size: 11px; padding: 0 6px; color: var(--accent); }
+.transcriptMeta time { margin-left: auto; }
+.transcriptMeta input { cursor: pointer; width: 16px; height: 16px; }
+.checked { background: var(--raised); outline: 6px solid var(--raised); border-radius: var(--r-sm); }
+.readOnly { margin-top: 14px; justify-content: space-between; }
+.shortcut { margin-left: auto; cursor: pointer; }
+.shortcut input { margin: 0; }
+.queue { overflow-x: auto; flex-shrink: 0; padding-bottom: 6px; }
+.queue strong { flex-shrink: 0; color: var(--accent); }
+.queue button { font-size: 11px; background: var(--raised); padding: 0 10px; }
+.queue button span { max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.metrics { flex-wrap: wrap; font-variant-numeric: tabular-nums; margin-bottom: 14px; gap: 4px 12px; }
+@media (max-width: 1000px) { .contextStrip { flex-wrap: wrap; } }
+.timings { width: min(420px, calc(100vw - 24px)); margin: auto; padding: 15px 20px; background: var(--panel); color: var(--text); border-radius: var(--r-lg); border: 1px solid var(--line); }
+.timings::backdrop { background: rgb(0 0 0 / .58); }
+.timings header { display: flex; align-items: center; justify-content: space-between; }
+.timings table { width: 100%; margin: 16px 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.timings th, .timings td { text-align: right; font-weight: 400; border-bottom: 1px solid var(--line); font-size: 12px; padding: 8px 0; }
+.timings th:first-child { text-align: left; }
+.timings p, .timings thead { color: var(--muted); font-size: 12px; }

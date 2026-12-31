@@ -1,13 +1,20 @@
 import { mkdir, readFile, rename, writeFile, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, type Settings, type SettingsInput, type InterviewSession, type SessionSummary } from '../../src/shared/types';
-import { idSchema, settingsSchema } from '../../src/shared/validation';
+import { idSchema, modelEndpoint, settingsSchema } from '../../src/shared/validation';
 
 export interface SecretCodec { available(): boolean; encrypt(text: string): string; decrypt(text: string): string }
+
+function summary(session: InterviewSession): SessionSummary {
+  const { id, title, startedAt, endedAt, demo } = session;
+  return { id, title, startedAt, endedAt, demo, answerCount: session.answers.length };
+}
+
 export class Store {
   settings: Settings = { ...DEFAULT_SETTINGS };
   keys = { llm: '', asr: '' };
   private writes: Promise<unknown> = Promise.resolve();
+  private summaries = new Map<string, SessionSummary>();
   constructor(readonly directory: string, readonly codec: SecretCodec) {}
 
   async init() {
@@ -17,69 +24,121 @@ export class Store {
       const parsed = settingsSchema.parse({ ...DEFAULT_SETTINGS, ...data.settings });
       const { llmApiKey: _llm, asrApiKey: _asr, ...settings } = parsed;
       this.settings = { ...settings, llmKeySet: false, asrKeySet: false };
+      this.keys = { llm: '', asr: '' };
       if (this.codec.available()) {
-        for (const kind of ['llm', 'asr'] as const) {
-          if (typeof data.secrets?.[kind] === 'string') this.keys[kind] = this.codec.decrypt(data.secrets[kind]);
+        // 首版在无密钥时写入空串，系统凭据库不能解密空数据。
+        const decrypt = (value: unknown) => typeof value === 'string' && value.trim() ? this.codec.decrypt(value) : '';
+        this.keys.asr = decrypt(data.secrets?.asr);
+        if (data.schemaVersion === 2) {
+          const bindingText = decrypt(data.secrets?.boundLlm);
+          if (bindingText) {
+            const binding = JSON.parse(bindingText);
+            if (binding?.endpoint === modelEndpoint(settings.baseUrl) && typeof binding.key === 'string') this.keys.llm = binding.key;
+          }
+        } else if ((data.schemaVersion == null || data.schemaVersion === 1) && data.settings?.baseUrl) {
+          // 旧格式仅能依据文件内原地址恢复，下一次保存时升级为加密绑定。
+          this.keys.llm = decrypt(data.secrets?.llm);
         }
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('无法读取本地设置或解密密钥，请检查数据目录与系统凭据存储');
     }
     this.syncKeyFlags();
+    await this.indexSessions();
   }
 
-  private syncKeyFlags() { this.settings.llmKeySet = !!this.keys.llm; this.settings.asrKeySet = !!this.keys.asr; }
+  private syncKeyFlags() {
+    this.settings.llmKeySet = !!this.keys.llm;
+    this.settings.asrKeySet = !!this.keys.asr;
+  }
   async saveSettings(input: SettingsInput) {
     const { llmApiKey, asrApiKey, ...plain } = settingsSchema.parse(input);
-    const nextKeys = { llm: llmApiKey ?? this.keys.llm, asr: asrApiKey ?? this.keys.asr };
-    const secrets = this.codec.available() ? {
-      llm: nextKeys.llm ? this.codec.encrypt(nextKeys.llm) : '',
-      asr: nextKeys.asr ? this.codec.encrypt(nextKeys.asr) : '',
-    } : {};
-    await this.atomic('settings.json', { schemaVersion: 1, settings: plain, secrets });
-    this.settings = { ...plain, llmKeySet: false, asrKeySet: false };
-    this.keys = nextKeys;
-    this.syncKeyFlags();
+    await this.enqueue(async () => {
+      // 在写队列内判断地址，防止连续保存时以过期的服务地址复用密钥。
+      const endpoint = modelEndpoint(plain.baseUrl);
+      const retained = endpoint === modelEndpoint(this.settings.baseUrl) ? this.keys.llm : '';
+      const nextKeys = { llm: llmApiKey ?? retained, asr: asrApiKey ?? this.keys.asr };
+      const secrets = this.codec.available() ? {
+        boundLlm: nextKeys.llm ? this.codec.encrypt(JSON.stringify({ endpoint, key: nextKeys.llm })) : undefined,
+        asr: nextKeys.asr ? this.codec.encrypt(nextKeys.asr) : undefined,
+      } : {};
+      await this.atomic('settings.json', JSON.stringify({ schemaVersion: 2, settings: plain, secrets }, null, 2));
+      this.settings = { ...plain, llmKeySet: false, asrKeySet: false };
+      this.keys = nextKeys;
+      this.syncKeyFlags();
+    });
   }
 
-  private atomic(file: string, data: unknown) {
-    const body = JSON.stringify(data, null, 2);
-    const write = this.writes.catch(() => {}).then(async () => {
-      const target = path.join(this.directory, file);
-      const temp = `${target}.tmp`;
-      await writeFile(temp, body, { mode: 0o600 });
-      await rename(temp, target);
-    });
+  private enqueue<T>(action: () => Promise<T>) {
+    const write = this.writes.catch(() => {}).then(action);
     this.writes = write;
     return write;
   }
-  async saveSession(session: InterviewSession) { await this.atomic(`sessions/${idSchema.parse(session.id)}.json`, session); }
+  private async atomic(file: string, body: string) {
+    const target = path.join(this.directory, file);
+    const temp = `${target}.tmp`;
+    await writeFile(temp, body, { mode: 0o600 });
+    await rename(temp, target);
+  }
+  async saveSession(session: InterviewSession) {
+    const id = idSchema.parse(session.id);
+    // 生成内容可能继续增长。摘要和文件必须取自同一时刻，写入成功后再更新索引。
+    const item = summary(session);
+    const body = JSON.stringify(session);
+    await this.enqueue(async () => {
+      await this.atomic(`sessions/${id}.json`, body);
+      this.summaries.set(id, item);
+    });
+  }
   async getSession(id: string): Promise<InterviewSession> {
-    const data = JSON.parse(await readFile(path.join(this.directory, 'sessions', `${idSchema.parse(id)}.json`), 'utf8'));
-    if (data.id !== id || !Array.isArray(data.transcripts) || !Array.isArray(data.answers)) throw new Error('会话文件格式不正确');
+    const data: InterviewSession = JSON.parse(await readFile(path.join(this.directory, 'sessions', `${idSchema.parse(id)}.json`), 'utf8'));
+    if (data?.id !== id || typeof data.title !== 'string' || !Number.isFinite(data.startedAt) ||
+        (data.endedAt != null && !Number.isFinite(data.endedAt)) ||
+        !Array.isArray(data.transcripts) || !data.transcripts.every(t => typeof t?.text === 'string') ||
+        !Array.isArray(data.answers) || !data.answers.every(a => typeof a?.text === 'string' && typeof a.question === 'string')) {
+      throw new Error('会话文件格式不正确');
+    }
     return data;
   }
+  private async indexSessions() {
+    this.summaries.clear();
+    const files = (await readdir(path.join(this.directory, 'sessions'))).filter(x => /^[\da-f-]{36}\.json$/i.test(x));
+    // 仅启动时分批扫描，单条记录损坏不影响其他记录。正文按需从文件读取。
+    for (let i = 0; i < files.length; i += 8) {
+      await Promise.all(files.slice(i, i + 8).map(async file => {
+        try {
+          const item = summary(await this.getSession(file.slice(0, -5)));
+          this.summaries.set(item.id, item);
+        } catch { /* 忽略损坏或已被删除的文件，保留原文件供恢复。 */ }
+      }));
+    }
+  }
   async listSessions(): Promise<SessionSummary[]> {
-    const files = await readdir(path.join(this.directory, 'sessions'));
-    const results = await Promise.all(files.filter(x => /^[\da-f-]{36}\.json$/.test(x)).map(async file => {
-      try {
-        const s = await this.getSession(file.slice(0, -5));
-        return { id: s.id, title: s.title, startedAt: s.startedAt, endedAt: s.endedAt, answerCount: s.answers.length, demo: s.demo };
-      } catch { return null; }
-    }));
-    return results.filter((x): x is NonNullable<typeof x> => !!x).sort((a, b) => b.startedAt - a.startedAt);
+    return Array.from(this.summaries.values(), item => ({ ...item })).sort((a, b) => b.startedAt - a.startedAt);
   }
   async deleteSession(id: string) {
-    await this.writes.catch(() => {});
-    await unlink(path.join(this.directory, 'sessions', `${idSchema.parse(id)}.json`));
+    idSchema.parse(id);
+    await this.enqueue(async () => {
+      try { await unlink(path.join(this.directory, 'sessions', `${id}.json`)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      this.summaries.delete(id);
+    });
   }
   async flush() { await this.writes; }
 }
 
 export function exportMarkdown(session: InterviewSession): string {
   const lines = [`# ${session.title}`, '', `开始时间：${new Date(session.startedAt).toLocaleString('zh-CN')}`, session.demo ? '\n> 演示会话，内容为预置示例。' : '', '', '## 对话转写', ''];
-  for (const t of session.transcripts) lines.push(`**${t.source === 'mic' ? '我' : '对方'} · ${new Date(t.at).toLocaleTimeString('zh-CN')}**`, '', t.text, '');
+  for (const t of session.transcripts) lines.push(`**${t.external ? '外部麦克风' : t.source === 'mic' ? '我' : '对方'} · ${new Date(t.at).toLocaleTimeString('zh-CN')}**`, '', t.text, '');
   lines.push('## 参考回答', '');
-  for (const a of session.answers) lines.push(`### ${a.question}`, '', a.hasImage ? '（包含截图问题；截图未保存到会话文件）' : '', a.text || '（未生成内容）', '', `状态：${a.status}${a.error ? `，${a.error}` : ''}`, '');
+  for (const a of session.answers) {
+    lines.push(`### ${a.question}`, '', a.hasImage ? '（包含截图问题；截图未保存到会话文件）' : '', a.text || '（未生成内容）', '', `状态：${a.status}${a.error ? `，${a.error}` : ''}`, '');
+    if (a.metrics) {
+      const m = a.metrics;
+      const stages = [['转写', m.asrMs], ['排队', m.queueMs], ['模型首字', m.firstTokenMs], ['生成总耗时', m.totalMs], ['手动到首字', m.manualFirstMs], ['词尾到首字', m.endToFirstMs]] as const;
+      const times = stages.filter(([, value]) => Number.isFinite(value)).map(([name, value]) => `${name} ${value} ms`);
+      if (times.length) lines.push(times.join(' · '), '');
+    }
+  }
   return lines.join('\n');
 }

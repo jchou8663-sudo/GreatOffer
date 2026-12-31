@@ -15,9 +15,10 @@ const browserAPI: DesktopAPI = {
     emit();
   },
   saveSettings: desktopOnly, newSession: desktopOnly, endSession: desktopOnly, openSession: async () => {}, deleteSession: desktopOnly,
-  exportSession: desktopOnly, importResume: desktopOnly, answer: desktopOnly, cancelAnswer: async () => {},
-  startAudio: desktopOnly, stopAudio: async () => {}, sendAudio: () => {}, captureScreen: desktopOnly,
-  toggleOverlay: desktopOnly, showMain: async () => {}, dismissNotice: async () => {}, onAnswerShortcut: () => () => {},
+  exportSession: desktopOnly, importResume: desktopOnly, answer: desktopOnly, cutQuestion: desktopOnly, removeQueued: desktopOnly, resumeQueue: desktopOnly, probe: desktopOnly,
+  setCaptureMode: async mode => { if (mode) await desktopOnly(); }, cancelAnswer: async () => {},
+  startAudio: desktopOnly, pauseSource: async () => {}, stopAudio: async () => {}, sendAudio: () => {}, captureScreen: desktopOnly,
+  toggleOverlay: desktopOnly, showMain: async () => {}, dismissNotice: async () => {}, enableShortcut: desktopOnly, onAnswerShortcut: () => () => {},
 };
 export const api = window.desktop ?? browserAPI;
 export const isDesktop = !!window.desktop;

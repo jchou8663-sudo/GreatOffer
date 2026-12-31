@@ -143,10 +143,14 @@ describe('session lifecycle', () => {
     expect(e.state.session!.answers).toHaveLength(1); expect(e.state.session!.answers[0].question).toBe('问题 B');
     await e.cancelAnswer(); expect(e.state.session!.answers[0].status).toBe('cancelled');
   });
-  it('loads the just-flushed current session, not a stale disk snapshot', async () => {
+  it('keeps the current session active on reselect and loads the flushed version after switching', async () => {
     const e = await engine(); await e.newSession(); const id = e.state.session!.id;
     await e.answer({ question: '新问题' }); await e.openSession(id);
+    expect(e.state.session!.answers[0].status).toBe('streaming');
+    expect(e.state.session!.endedAt).toBeUndefined();
+    await e.newSession(); await e.openSession(id);
     expect(e.state.session!.answers).toHaveLength(1); expect(e.state.session!.endedAt).toBeDefined();
+    expect(e.state.session!.answers[0].question).toBe('新问题');
   });
 });
 

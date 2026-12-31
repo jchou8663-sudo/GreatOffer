@@ -1,4 +1,5 @@
 export type AudioSource = 'system' | 'mic';
+export type CaptureMode = 'system' | 'dual' | 'mic';
 export type ConnectionStatus = 'idle' | 'connecting' | 'listening' | 'error';
 export interface Settings {
   baseUrl: string;
@@ -13,10 +14,14 @@ export interface Settings {
   asrKeySet: boolean;
 }
 export type SettingsInput = Omit<Settings, 'llmKeySet' | 'asrKeySet'> & { llmApiKey?: string; asrApiKey?: string };
-export interface Transcript { id: string; text: string; source: AudioSource; at: number }
+export interface Transcript { external?: boolean; id: string; text: string; source: AudioSource; at: number }
+export interface Latency {
+  manualFirstMs?: number; asrMs?: number; queueMs?: number; firstTokenMs?: number; totalMs?: number; endToFirstMs?: number;
+}
 export interface Answer {
+  metrics?: Latency;
   id: string; question: string; text: string; at: number;
-  status: 'streaming' | 'complete' | 'cancelled' | 'error';
+  status: 'streaming' | 'complete' | 'cancelled' | 'error' | 'truncated';
   error?: string; hasImage?: boolean;
 }
 export interface InterviewSession {
@@ -24,7 +29,14 @@ export interface InterviewSession {
   transcripts: Transcript[]; answers: Answer[];
 }
 export interface SessionSummary { id: string; title: string; startedAt: number; endedAt?: number; answerCount: number; demo?: boolean }
+export interface PendingQuestion { id: string; transcriptId?: string; confirmedAt?: number; question: string; at: number; speechEnd?: number }
 export interface Snapshot {
+  revision: number;
+  captureMode: CaptureMode | null;
+  audioErrors: Record<AudioSource, string>;
+  queue: PendingQuestion[];
+  queuePaused: boolean;
+  answerShortcut: boolean;
   platform: string; version: string; settings: Settings;
   secretStorage: 'encrypted' | 'memory';
   session: InterviewSession | null;
@@ -33,10 +45,20 @@ export interface Snapshot {
   interim: Record<AudioSource, string>;
   overlayVisible: boolean; shortcutRegistered: boolean; notice: string | null;
 }
-export interface AnswerRequest { question: string; image?: string }
+export interface AnswerRequest { question: string; image?: string; sessionId?: string; transcriptIds?: string[] }
+export interface StatePatch {
+  changes: Partial<Omit<Snapshot, 'session'>>;
+  session?: {
+    id: string; title: string; endedAt?: number;
+    transcript?: Transcript; answer?: Answer;
+  };
+}
+export type StateUpdate = Snapshot | StatePatch;
+export const TRANSCRIPT_LIMIT = 3000;
+export const ANSWER_LIMIT = 300;
 export interface DesktopAPI {
   snapshot(): Promise<Snapshot>;
-  onSnapshot(callback: (state: Snapshot) => void): () => void;
+  onSnapshot(callback: (state: StateUpdate) => void): () => void;
   saveSettings(settings: SettingsInput): Promise<Snapshot>;
   newSession(): Promise<void>;
   endSession(): Promise<void>;
@@ -45,15 +67,22 @@ export interface DesktopAPI {
   exportSession(): Promise<string | null>;
   importResume(): Promise<string | null>;
   answer(request: AnswerRequest): Promise<void>;
+  cutQuestion(sessionId: string, source: AudioSource): Promise<void>;
+  resumeQueue(): Promise<void>;
+  removeQueued(id: string): Promise<void>;
+  probe(kind: 'asr' | 'llm'): Promise<number>;
+  setCaptureMode(mode: CaptureMode | null): Promise<void>;
   cancelAnswer(): Promise<void>;
   startAudio(source: AudioSource): Promise<void>;
   sendAudio(source: AudioSource, data: ArrayBuffer): void;
+  pauseSource(source: AudioSource): Promise<void>;
   stopAudio(source: AudioSource): Promise<void>;
   captureScreen(): Promise<string>;
   toggleOverlay(): Promise<void>;
   demo(): Promise<void>;
   dismissNotice(): Promise<void>;
   showMain(): Promise<void>;
+  enableShortcut(enabled: boolean): Promise<void>;
   onAnswerShortcut(callback: () => void): () => void;
 }
 export const DEFAULT_SETTINGS: Settings = {
@@ -62,7 +91,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoAnswer: false, resume: '', jobDescription: '', llmKeySet: false, asrKeySet: false,
 };
 export const emptySnapshot = (): Snapshot => ({
-  platform: 'browser', version: '0.1.0', settings: { ...DEFAULT_SETTINGS }, secretStorage: 'memory',
+  revision: 0, captureMode: null, audioErrors: { system: '', mic: '' }, queue: [], queuePaused: false, answerShortcut: false,
+  platform: 'browser', version: '0.2.0', settings: { ...DEFAULT_SETTINGS }, secretStorage: 'memory',
   session: null, history: [], asr: { system: 'idle', mic: 'idle' }, interim: { system: '', mic: '' },
   overlayVisible: false, shortcutRegistered: false, notice: null,
 });

@@ -1,22 +1,32 @@
 import { randomUUID } from 'node:crypto';
-import { type AnswerRequest, type AudioSource, type Snapshot, type SettingsInput, emptySnapshot } from '../../src/shared/types';
+import {
+  ANSWER_LIMIT, TRANSCRIPT_LIMIT, emptySnapshot, type Answer, type AnswerRequest, type AudioSource,
+  type CaptureMode, type InterviewSession, type PendingQuestion, type Snapshot, type SettingsInput,
+} from '../../src/shared/types';
+import { modelEndpoint } from '../../src/shared/validation';
 import { createDemoSession } from '../../src/shared/demo';
-import { DeepgramConnection } from './asr';
-import { isQuestion, streamAnswer } from './llm';
+import { DeepgramConnection, type ASRResult } from './asr';
+import { QuestionDetector } from './questions';
+import { streamAnswer, TruncatedAnswerError } from './llm';
 import { Store } from './store';
 
 export class Engine {
   state: Snapshot = emptySnapshot();
   private channels = new Map<AudioSource, DeepgramConnection>();
-  private pending = { system: '', mic: '' };
+  private detectors = { system: new QuestionDetector(), mic: new QuestionDetector() };
+  private lastTranscript: Partial<Record<AudioSource, { transcriptId: string; confirmedAt: number; speechEnd?: number }>> = {};
   private generation?: AbortController;
   private generationTask?: Promise<void>;
-  private queuedQuestion?: string;
   private saveTimer?: ReturnType<typeof setTimeout>;
   private publishTimer?: ReturnType<typeof setTimeout>;
-  private transitioning = false;
+  private transitioning?: Promise<void>;
   private answerSequence = 0;
-  constructor(readonly store: Store, private publish: (state: Snapshot) => void, private generate = streamAnswer) {}
+  private manualPending = false;
+  private cutting?: AudioSource;
+  private pausedMode: CaptureMode | null = null;
+
+  constructor(readonly store: Store, private publish: (state: Snapshot) => void, private generate = streamAnswer,
+    private asrEndpoint?: string) {}
 
   async init(platform: string, version: string) {
     await this.store.init();
@@ -27,20 +37,28 @@ export class Engine {
     this.state.history = await this.store.listSessions();
     this.emit();
   }
-  emit() { this.publish({ ...this.state }); }
+  emit() { this.state.revision++; this.publish({ ...this.state }); }
   notify(message: string) { this.state.notice = message; this.emit(); }
+
   async saveSettings(input: SettingsInput) {
+    const oldEndpoint = modelEndpoint(this.state.settings.baseUrl);
     await this.store.saveSettings(input);
     this.state.settings = { ...this.store.settings };
+    if (oldEndpoint !== modelEndpoint(input.baseUrl) || !input.autoAnswer || !this.store.keys.llm) {
+      this.state.queue = [];
+      this.state.queuePaused = false;
+    }
     this.emit();
     return this.state;
   }
   private scheduleSave() {
-    clearTimeout(this.saveTimer);
+    // 连续讲话时也需要定期落盘，不能被下一段文字不断推迟。
+    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => { void this.persist().catch(() => this.notify('会话保存失败，请检查磁盘空间与目录权限')); }, 500);
   }
   async persist() {
     clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
     if (this.state.session) {
       await this.store.saveSession(this.state.session);
       this.state.history = await this.store.listSessions();
@@ -49,29 +67,44 @@ export class Engine {
   }
   private async transition(action: () => Promise<void>) {
     if (this.transitioning) throw new Error('正在切换会话，请稍候');
-    this.transitioning = true;
-    try { await action(); } finally { this.transitioning = false; }
+    this.transitioning = Promise.resolve().then(action);
+    try { await this.transitioning; } finally { this.transitioning = undefined; this.pump(); }
   }
   async newSession() {
     await this.transition(async () => {
-      await this.endSession();
+      await this.finish();
       this.state.session = { id: randomUUID(), title: '新的面试练习', startedAt: Date.now(), transcripts: [], answers: [] };
       this.state.notice = null;
-      this.pending = { system: '', mic: '' };
-      await this.persist(); this.emit();
+      await this.persist();
     });
   }
-  async endSession() {
-    this.queuedQuestion = undefined;
+  async endSession() { await this.transition(() => this.finish()); }
+  private async finish() {
+    this.state.captureMode = this.pausedMode = null;
+    this.state.queue = [];
+    this.state.queuePaused = false;
     await this.cancelAnswer();
     await Promise.all((['system', 'mic'] as const).map(source => this.stopAudio(source)));
-    if (this.state.session && !this.state.session.endedAt) this.state.session.endedAt = Date.now();
-    await this.persist(); this.emit();
+    this.state.audioErrors = { system: '', mic: '' };
+    if (this.state.session && !this.state.session.endedAt) {
+      const session = this.state.session;
+      session.endedAt = Date.now();
+      try { await this.persist(); }
+      catch (error) {
+        // 结束标记只有成功落盘后才生效，保留当前会话，允许修复磁盘后重试。
+        delete session.endedAt;
+        this.emit();
+        throw error;
+      }
+    }
+    this.emit();
   }
   async openSession(id: string) {
+    if (this.state.session?.id === id) return;
     await this.transition(async () => {
-      await this.endSession();
+      // 历史损坏时不要提前结束当前会话。
       const session = await this.store.getSession(id);
+      await this.finish();
       session.endedAt ??= Date.now();
       session.answers.forEach(a => { if (a.status === 'streaming') a.status = 'cancelled'; });
       this.state.session = session; this.emit();
@@ -79,110 +112,249 @@ export class Engine {
   }
   async deleteSession(id: string) {
     await this.transition(async () => {
-      if (this.state.session?.id === id) { await this.endSession(); this.state.session = null; }
+      if (this.state.session?.id === id) { await this.finish(); this.state.session = null; }
       await this.store.deleteSession(id);
       this.state.history = await this.store.listSessions(); this.emit();
     });
   }
   async demo() {
     await this.transition(async () => {
-      await this.endSession();
+      await this.finish();
       this.state.session = createDemoSession();
-      await this.persist(); this.emit();
+      await this.persist();
     });
   }
-  async startAudio(source: AudioSource) {
+
+  private active(id?: string) {
     if (this.transitioning) throw new Error('正在切换会话');
-    if (!this.state.session || this.state.session.endedAt) throw new Error('请先新建会话');
+    const session = this.state.session;
+    if (!session || session.endedAt || session.demo) throw new Error('请先新建会话');
+    if (id && session.id !== id) throw new Error('会话已切换，请重新选择问题');
+    return session;
+  }
+  private get preferred(): AudioSource {
+    return this.state.captureMode === 'mic' ? 'mic' : 'system';
+  }
+  setCaptureMode(mode: CaptureMode | null) {
+    if (mode) {
+      this.active();
+      if (this.state.captureMode && mode !== this.state.captureMode) throw new Error('切换模式前请先暂停采集');
+      if (this.pausedMode !== mode) { this.state.queue = []; this.state.queuePaused = false; }
+      this.pausedMode = mode;
+    }
+    this.state.captureMode = mode;
+    this.emit();
+  }
+  private receive(source: AudioSource, result: ASRResult) {
+    const session = this.state.session;
+    if (!session || session.endedAt) return;
+    const at = Date.now();
+    const text = result.final ? result.text.trim() : '';
+    this.state.interim[source] = result.final ? '' : result.text;
+    if (text) {
+      const id = randomUUID();
+      // 单麦克风可能同时收录双方，不能将面试官发言当作候选人的经历。
+      const external = source === 'mic' && this.pausedMode === 'mic';
+      session.transcripts.push({ id, text, source, at, external });
+      if (session.transcripts.length > TRANSCRIPT_LIMIT) session.transcripts.shift();
+      this.lastTranscript[source] = { transcriptId: id, confirmedAt: at, speechEnd: result.speechEnd };
+      this.scheduleSave();
+    }
+    const question = this.detectors[source].push(text, this.cutting !== source && result.speechFinal, at);
+    if (question && source === this.preferred && this.canAuto()) {
+      if (!this.store.keys.llm) this.state.notice = '请先配置回答模型密钥';
+      else {
+        this.detectors[source].cut();
+        const item = { id: randomUUID(), question, at, ...this.lastTranscript[source] };
+        this.state.queue = [...this.state.queue, item];
+        this.pump();
+      }
+    }
+    this.emit();
+  }
+  async startAudio(source: AudioSource) {
+    this.active();
+    const mode = this.state.captureMode;
+    if (!mode || (mode !== 'dual' && source !== mode)) throw new Error('请先选择对应的采集模式');
     if (!this.store.keys.asr) throw new Error('请先在设置中填写 Deepgram 密钥');
     if (this.channels.has(source)) throw new Error('该音频源已经在采集');
-    this.state.asr[source] = 'connecting'; this.emit();
     const channel = new DeepgramConnection(result => {
-      if (this.channels.get(source) !== channel) return;
-      if (result.final) {
-        this.state.interim[source] = '';
-        if (result.text.trim() && this.state.session && !this.state.session.endedAt) {
-          this.state.session.transcripts.push({ id: randomUUID(), text: result.text.trim(), source, at: Date.now() });
-          this.state.session.transcripts = this.state.session.transcripts.slice(-3000);
-          this.pending[source] = `${this.pending[source]} ${result.text}`.trim().slice(-8000);
-          this.scheduleSave();
-        }
-      } else this.state.interim[source] = result.text;
-      if (result.speechFinal) {
-        const question = this.pending[source]; this.pending[source] = '';
-        const preferredSource = this.channels.has('system') ? 'system' : 'mic';
-        if (this.state.settings.autoAnswer && !this.transitioning && source === preferredSource && isQuestion(question) && this.state.asr[source] === 'listening') {
-          if (this.generation) this.queuedQuestion = question;
-          else void this.answer({ question }).catch(error => this.notify(error.message));
-        }
-      }
-      this.emit();
+      if (this.channels.get(source) === channel) this.receive(source, result);
     }, message => {
       if (this.channels.get(source) !== channel) return;
       this.state.asr[source] = 'error'; this.state.interim[source] = '';
-      this.notify(message);
-    });
+      this.state.audioErrors[source] = message; this.emit();
+    }, this.asrEndpoint);
     this.channels.set(source, channel);
+    this.state.audioErrors[source] = '';
+    this.state.asr[source] = 'connecting'; this.emit();
     try {
       await channel.start(this.store.keys.asr, this.state.settings.asrModel, this.state.settings.asrLanguage);
-      if (this.channels.get(source) === channel) this.state.asr[source] = 'listening';
+      if (this.channels.get(source) === channel && this.state.asr[source] === 'connecting') {
+        this.state.asr[source] = 'listening';
+        this.pump();
+      }
     } catch (error) {
-      if (this.channels.get(source) === channel) { this.channels.delete(source); this.state.asr[source] = 'error'; }
+      if (this.channels.get(source) === channel) {
+        this.channels.delete(source);
+        this.state.asr[source] = 'error';
+        this.state.audioErrors[source] = friendlyError(error);
+      }
       await channel.stop(); throw error;
     } finally { this.emit(); }
   }
   sendAudio(source: AudioSource, data: ArrayBuffer) { this.channels.get(source)?.send(data); }
+  pauseSource(source: AudioSource) {
+    this.state.asr[source] = 'idle';
+    this.emit();
+  }
   async stopAudio(source: AudioSource) {
     const channel = this.channels.get(source);
     this.state.asr[source] = 'idle';
-    // Keep the channel until CloseStream drains the last finalized transcript.
+    // 先停止自动派发，仍接收服务端排空的最终片段。
     await channel?.stop();
-    if (this.channels.get(source) === channel) this.channels.delete(source);
-    this.state.interim[source] = ''; this.pending[source] = ''; this.emit();
+    if (this.channels.get(source) !== channel) return;
+    this.channels.delete(source);
+    this.detectors[source].reset();
+    delete this.lastTranscript[source];
+    this.state.interim[source] = '';
+    this.emit();
   }
-  async answer(request: AnswerRequest) {
-    if (this.transitioning) throw new Error('正在切换会话');
+
+  private canAuto() {
+    return !this.transitioning && this.state.settings.autoAnswer && !!this.state.captureMode &&
+      this.state.asr[this.preferred] === 'listening';
+  }
+  private pump() {
     const session = this.state.session;
-    if (!session || session.endedAt) throw new Error('请先新建会话再提问');
+    if (this.generation || this.manualPending || this.state.queuePaused || !this.canAuto() || !session || session.endedAt || !this.store.keys.llm) return;
+    const [item, ...rest] = this.state.queue;
+    if (!item) return;
+    this.state.queue = rest;
+    this.launch(session, { question: item.question }, item);
+  }
+  resumeQueue() {
+    this.state.queuePaused = false;
+    this.pump();
+    this.emit();
+  }
+  removeQueued(id: string) {
+    this.state.queue = this.state.queue.filter(item => item.id !== id);
+    if (!this.state.queue.length) this.state.queuePaused = false;
+    this.emit();
+  }
+  async cutQuestion(sessionId: string, source: AudioSource) {
+    const pressed = Date.now();
+    this.active(sessionId);
     if (!this.store.keys.llm) throw new Error('请先在设置中填写模型 API 密钥');
+    if (!this.state.captureMode || this.preferred !== source || this.state.asr[source] !== 'listening') {
+      throw new Error('提问音频未连接，请选取已有转写或输入问题');
+    }
+    // 临时文字可被识别服务修订。先请求确认，超时或会话变化时不拿上一题替代。
+    if (this.cutting) throw new Error('正在确认当前转写');
+    if (this.state.interim[source].trim()) {
+      const channel = this.channels.get(source);
+      if (!channel) throw new Error('提问通道已断开');
+      this.cutting = source;
+      try { await channel.finalize(); }
+      catch (error) {
+        // 本句未得到确认，重复点击时也不能取出此前尚未手动发送的旧题。
+        if (this.channels.get(source) === channel) this.detectors[source].reset();
+        throw error;
+      } finally { this.cutting = undefined; }
+      this.active(sessionId);
+      if (!this.state.captureMode || this.channels.get(source) !== channel || this.state.asr[source] !== 'listening') {
+        throw new Error('采集已暂停，未发送当前问题');
+      }
+    }
+    const question = this.detectors[source].cut();
+    if (!question) throw new Error('还没有确认的转写，请稍候或手动输入');
+    this.state.queue = this.state.queue.filter(item => item.question !== question);
+    if (!this.state.queue.length) this.state.queuePaused = false;
+    await this.answer({ question, sessionId }, this.lastTranscript[source], pressed);
+  }
+  async answer(request: AnswerRequest, timing?: Pick<PendingQuestion, 'speechEnd' | 'confirmedAt' | 'transcriptId'>, pressed = Date.now()) {
+    const session = this.active(request.sessionId);
+    if (!this.store.keys.llm) throw new Error('请先在设置中填写模型 API 密钥');
+    if (request.transcriptIds) {
+      const ids = new Set(request.transcriptIds);
+      const parts = session.transcripts.filter(t => ids.has(t.id));
+      if (parts.length !== ids.size || !parts.length) throw new Error('选中的转写已失效，请重新选择');
+      const question = parts.map(t => t.text).join('\n');
+      if (question.length > 8000) throw new Error('选段超过 8000 字符，请缩短后提问');
+      for (const source of ['system', 'mic'] as const) {
+        const last = this.lastTranscript[source];
+        if (last && ids.has(last.transcriptId)) this.detectors[source].cut();
+      }
+      // 手动选中待答题的末段后，由本次请求接管，避免稍后自动重复发送。
+      this.state.queue = this.state.queue.filter(item => !item.transcriptId || !ids.has(item.transcriptId));
+      if (!this.state.queue.length) this.state.queuePaused = false;
+      request = { ...request, question };
+    }
+    const at = Date.now();
     const sequence = ++this.answerSequence;
-    this.queuedQuestion = undefined;
+    this.manualPending = true;
     this.generation?.abort();
     await this.generationTask;
-    if (sequence !== this.answerSequence || this.state.session !== session || session.endedAt) return;
+    if (sequence !== this.answerSequence) return;
+    this.manualPending = false;
+    if (this.state.session !== session || session.endedAt || this.transitioning) return;
+    this.launch(session, request, { at, ...timing }, pressed);
+  }
+  private launch(session: InterviewSession, request: AnswerRequest, timing: Pick<PendingQuestion, 'at' | 'speechEnd' | 'confirmedAt' | 'transcriptId'>, pressed?: number) {
     const controller = this.generation = new AbortController();
-    const answer = { id: randomUUID(), question: request.question || '分析截图中的问题', text: '', at: Date.now(), status: 'streaming' as const, hasImage: !!request.image };
+    const start = Date.now();
+    const metrics: NonNullable<Answer['metrics']> = { queueMs: Math.max(0, start - timing.at) };
+    if (timing.speechEnd !== undefined && timing.confirmedAt !== undefined) metrics.asrMs = Math.max(0, timing.confirmedAt - timing.speechEnd);
+    const answer: Answer = { id: randomUUID(), question: request.question || '分析截图中的问题', text: '', at: start,
+      status: 'streaming', hasImage: !!request.image, metrics };
     session.answers.push(answer);
-    session.answers = session.answers.slice(-300);
+    if (session.answers.length > ANSWER_LIMIT) session.answers.shift();
     if (session.title === '新的面试练习') session.title = answer.question.slice(0, 36);
     this.emit(); this.scheduleSave();
     this.generationTask = (async () => {
       try {
-        await this.generate({ ...this.state.settings }, this.store.keys.llm, session, request, controller.signal, chunk => {
-          if (controller.signal.aborted) return;
+        // 延后回答的问题只看截至该题的对话，避免下一题的提示改变上一题的语义。
+        const end = timing.transcriptId ? session.transcripts.findIndex(t => t.id === timing.transcriptId) + 1 : undefined;
+        const context = end === undefined ? session : { ...session, transcripts: session.transcripts.slice(Math.max(0, end - 35), end) };
+        await this.generate({ ...this.state.settings }, this.store.keys.llm, context, request, controller.signal, chunk => {
+          if (controller.signal.aborted || !chunk) return;
+          if (metrics.firstTokenMs === undefined && chunk.trim()) {
+            const first = Date.now();
+            metrics.firstTokenMs = Math.max(0, first - start);
+            if (pressed !== undefined) metrics.manualFirstMs = Math.max(0, first - pressed);
+            if (timing.speechEnd !== undefined) metrics.endToFirstMs = Math.max(0, first - timing.speechEnd);
+          }
           answer.text += chunk;
           if (!this.publishTimer) this.publishTimer = setTimeout(() => { this.publishTimer = undefined; this.emit(); }, 40);
         });
-        Object.assign(answer, { status: controller.signal.aborted ? 'cancelled' : 'complete' });
+        answer.status = controller.signal.aborted ? 'cancelled' : 'complete';
       } catch (error) {
-        const aborted = controller.signal.aborted;
-        Object.assign(answer, { status: aborted ? 'cancelled' : 'error', error: aborted ? undefined : friendlyError(error) });
+        answer.status = controller.signal.aborted ? 'cancelled' : error instanceof TruncatedAnswerError ? 'truncated' : 'error';
+        if (!controller.signal.aborted) answer.error = friendlyError(error);
       } finally {
+        metrics.totalMs = Math.max(0, Date.now() - start);
         clearTimeout(this.publishTimer); this.publishTimer = undefined;
         if (this.generation === controller) this.generation = undefined;
         this.emit(); this.scheduleSave();
-        const queued = this.queuedQuestion; this.queuedQuestion = undefined;
-        if (queued && this.state.settings.autoAnswer && !controller.signal.aborted && !this.transitioning && !session.endedAt) void this.answer({ question: queued }).catch(error => this.notify(error.message));
+        // 避免模型同步报错时嵌套启动下一次请求，覆盖仍在赋值的 generationTask。
+        queueMicrotask(() => this.pump());
       }
     })();
   }
   async cancelAnswer() {
+    if (this.state.queue.length) this.state.queuePaused = true;
     this.answerSequence++;
-    this.queuedQuestion = undefined;
+    this.manualPending = false;
     this.generation?.abort();
     await this.generationTask;
   }
-  async shutdown() { await this.endSession(); await this.store.flush(); }
+  async shutdown() {
+    // 退出与结束/切换可能同时到达。先等已开始的转换落盘，再收尾仍存活的会话。
+    await this.transitioning?.catch(() => {});
+    await this.endSession();
+    await this.store.flush();
+  }
 }
 
 export function friendlyError(error: unknown): string {

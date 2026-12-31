@@ -1,8 +1,15 @@
 import { z } from 'zod';
 
+// 模型密钥跟随完整服务路径。URL 统一主机名、默认端口，末尾斜杠与请求拼接规则一致。
+export function modelEndpoint(value: string): string {
+  try { return new URL(value.trim()).href.replace(/\/+$/, ''); }
+  catch { return ''; }
+}
+
 export const endpointSchema = z.string().trim().url().max(2000).refine(value => {
-  const url = new URL(value);
-  return !url.username && !url.password && !url.search && !url.hash &&
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return !url.username && !url.password && !url.href.includes('?') && !url.href.includes('#') &&
     (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
 }, '服务地址须使用 HTTPS；本机服务可使用 HTTP，地址中不能包含账号、参数或片段');
 export const settingsSchema = z.object({
@@ -16,5 +23,7 @@ export const sourceSchema = z.enum(['system', 'mic']);
 export const idSchema = z.string().uuid();
 export const answerSchema = z.object({
   question: z.string().trim().max(8000),
+  sessionId: idSchema.optional(),
+  transcriptIds: z.array(idSchema).min(1).max(100).optional(),
   image: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/).optional(),
-}).refine(x => x.question.length > 0 || !!x.image, '请输入问题或添加截图');
+}).refine(x => x.question.length > 0 || !!x.image || !!x.transcriptIds?.length, '请输入问题、选择转写或添加截图');

@@ -1,7 +1,7 @@
 {
   "name": "interview-assistant",
   "productName": "面试工作台",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "实时转写、简历上下文与流式回答的桌面面试练习工作台",
   "author": "Interview Assistant",

@@ -2,6 +2,9 @@ import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, s
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { createPublisher } from '../src/shared/updates';
+import { probeService } from './core/probes';
 import { Engine, friendlyError } from './core/engine';
 import { Store, exportMarkdown } from './core/store';
 import { answerSchema, idSchema, settingsSchema, sourceSchema } from '../src/shared/validation';
@@ -56,6 +59,21 @@ function toggleOverlay() {
   engine.emit();
 }
 
+const answerAccelerator = 'CommandOrControl+Enter';
+
+function enableShortcut(enabled: boolean) {
+  if (enabled === engine.state.answerShortcut) return;
+  if (enabled) {
+    if (!engine.state.captureMode) throw new Error('请先开始采集');
+    const success = globalShortcut.register(answerAccelerator, () => {
+      if (engine.state.captureMode && engine.state.answerShortcut) mainWindow?.webContents.send('shortcut:answer');
+    });
+    if (!success) throw new Error('提问快捷键已被占用，请使用工作台按钮');
+  } else globalShortcut.unregister(answerAccelerator);
+  engine.state.answerShortcut = enabled;
+  engine.emit();
+}
+
 function registerIPC() {
   const handle = (name: string, fn: (value?: any) => unknown) => {
     ipcMain.handle(name, async (event, value) => {
@@ -73,9 +91,20 @@ function registerIPC() {
   handle('session:open', id => engine.openSession(idSchema.parse(id)));
   handle('session:delete', id => engine.deleteSession(idSchema.parse(id)));
   handle('session:demo', () => engine.demo());
-  handle('answer:start', request => engine.answer(answerSchema.parse(request)));
+  handle('answer:start', request => {
+    const parsed = answerSchema.parse(request);
+    if (!parsed.sessionId) throw new Error('请先确认当前会话');
+    return engine.answer(parsed);
+  });
+  handle('answer:cut', value => engine.cutQuestion(idSchema.parse(value?.sessionId), sourceSchema.parse(value?.source)));
+  handle('answer:resume', () => engine.resumeQueue());
+  handle('answer:remove', id => engine.removeQueued(idSchema.parse(id)));
+  handle('service:probe', value => probeService(engine.store, z.enum(['llm', 'asr']).parse(value)));
+  handle('audio:mode', value => engine.setCaptureMode(z.enum(['system', 'dual', 'mic']).nullable().parse(value)));
+  handle('shortcut:enable', enabled => enableShortcut(z.boolean().parse(enabled)));
   handle('answer:cancel', () => engine.cancelAnswer());
   handle('audio:start', source => engine.startAudio(sourceSchema.parse(source)));
+  handle('audio:pause', source => engine.pauseSource(sourceSchema.parse(source)));
   handle('audio:stop', source => engine.stopAudio(sourceSchema.parse(source)));
   ipcMain.on('audio:data', (event, source, data) => {
     if (!isTrusted(event) || event.sender !== mainWindow?.webContents) return;
@@ -117,8 +146,16 @@ app.whenReady().then(async () => {
     encrypt: (text: string) => safeStorage.encryptString(text).toString('base64'),
     decrypt: (text: string) => safeStorage.decryptString(Buffer.from(text, 'base64')),
   };
+  const publish = createPublisher(update => {
+    for (const win of [mainWindow, overlayWindow]) if (win && !win.isDestroyed()) win.webContents.send('state:changed', update);
+  });
   engine = new Engine(new Store(app.getPath('userData'), codec), state => {
-    for (const win of [mainWindow, overlayWindow]) if (win && !win.isDestroyed()) win.webContents.send('state:changed', state);
+    // 全局提问仅按本次采集显式开启，暂停、结束和切换会话时归还快捷键。
+    if (!state.captureMode && state.answerShortcut) {
+      globalShortcut.unregister(answerAccelerator);
+      engine.state.answerShortcut = state.answerShortcut = false;
+    }
+    publish(state);
   });
   await engine.init(process.platform, app.getVersion());
   registerIPC();
@@ -141,14 +178,29 @@ app.whenReady().then(async () => {
   });
   createMainWindow();
   engine.state.shortcutRegistered = globalShortcut.register('CommandOrControl+Shift+Space', toggleOverlay);
-  globalShortcut.register('CommandOrControl+Enter', () => mainWindow?.webContents.send('shortcut:answer'));
+  engine.emit();
 }).catch(error => { dialog.showErrorBox('启动失败', friendlyError(error)); app.exit(1); });
 
+let savedBeforeQuit = false;
 app.on('before-quit', event => {
-  if (!quitting && engine) {
-    event.preventDefault(); quitting = true;
-    globalShortcut.unregisterAll();
-    void engine.shutdown().catch(error => dialog.showErrorBox('保存失败', friendlyError(error))).finally(() => app.quit());
-  }
+  if (!engine || savedBeforeQuit) return;
+  event.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  globalShortcut.unregisterAll();
+  void (async () => {
+    while (true) {
+      try { await engine.shutdown(); break; }
+      catch (error) {
+        const choice = await dialog.showMessageBox({
+          type: 'error', message: '会话保存失败', detail: friendlyError(error),
+          buttons: ['重试保存', '放弃未保存的内容并退出'], defaultId: 0, cancelId: 0,
+        });
+        if (choice.response === 1) break;
+      }
+    }
+    savedBeforeQuit = true;
+    app.quit();
+  })();
 });
 app.on('window-all-closed', () => app.quit());
