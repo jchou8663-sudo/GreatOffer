@@ -23,22 +23,22 @@ async function open(encrypted = true) {
   await store.init();
   return store;
 }
-const config = { ...DEFAULT_SETTINGS, baseUrl: 'https://model.example/v1' };
+const config = { ...DEFAULT_SETTINGS, baseUrl: 'https://model.example/v1', asrProvider: 'deepgram' as const };
 
 describe('模型密钥与服务地址', () => {
   it('读取旧版配置与空密文，再保存时将密钥与地址一并保护', async () => {
     const file = path.join(directory, 'settings.json');
     await writeFile(file, JSON.stringify({ schemaVersion: 1, settings: config, secrets: { llm: codec.encrypt('old-key'), asr: '' } }));
     const store = await open();
-    expect(store.keys).toEqual({ llm: 'old-key', asr: '' });
+    expect(store.keys).toEqual({ llm: 'old-key', asr: '', asrAppKey: '' });
     await store.saveSettings({ ...config, baseUrl: 'https://MODEL.example:443/v1///', asrApiKey: 'voice-key' });
-    expect((await open()).keys).toEqual({ llm: 'old-key', asr: 'voice-key' });
+    expect((await open()).keys).toEqual({ llm: 'old-key', asr: 'voice-key', asrAppKey: '' });
     const text = await readFile(file, 'utf8');
     expect(text).not.toMatch(/old-key|voice-key/);
     const data = JSON.parse(text);
     data.settings.baseUrl = 'https://different.example/v1';
     await writeFile(file, JSON.stringify(data));
-    expect((await open()).keys).toEqual({ llm: '', asr: 'voice-key' });
+    expect((await open()).keys).toEqual({ llm: '', asr: 'voice-key', asrAppKey: '' });
   });
 
   it.each(['https://other.example/v1', 'https://model.example/v2', 'https://model.example:8443/v1'])('新地址 %s 不复用旧密钥', async baseUrl => {
@@ -46,7 +46,7 @@ describe('模型密钥与服务地址', () => {
     await store.saveSettings({ ...config, llmApiKey: 'original', asrApiKey: 'voice' });
     await store.saveSettings({ ...config, baseUrl });
     expect(store.settings.llmKeySet).toBe(false);
-    expect((await open()).keys).toEqual({ llm: '', asr: 'voice' });
+    expect((await open()).keys).toEqual({ llm: '', asr: 'voice', asrAppKey: '' });
     await store.saveSettings(config);
     expect(store.keys.llm).toBe('');
   });
@@ -66,6 +66,81 @@ describe('模型密钥与服务地址', () => {
     for (const value of ['https://', 'not a URL', 'https://host/v1?', 'https://host/v1#']) {
       expect(endpointSchema.safeParse(value).success).toBe(false);
     }
+  });
+});
+
+describe('转写服务凭据', () => {
+  const aliyun = { ...DEFAULT_SETTINGS, asrAppKey: 'private-app', asrApiKey: 'temporary-token' };
+  const file = () => path.join(directory, 'settings.json');
+
+  it('首次需完整凭据，单独更新 Token 保留 AppKey，清空 Token 同时移除两项', async () => {
+    const store = await open();
+    expect(store.settings).toMatchObject({ asrProvider: 'aliyun', asrKeySet: false });
+    await expect(store.saveSettings({ ...DEFAULT_SETTINGS, asrApiKey: 'token' })).rejects.toThrow(/AppKey/);
+    await expect(store.saveSettings({ ...DEFAULT_SETTINGS, asrAppKey: 'app' })).rejects.toThrow(/Token/);
+    await expect(store.flush()).resolves.toBeUndefined();
+    await store.saveSettings(aliyun);
+    expect(store.settings.asrKeySet).toBe(true);
+    expect(store.settings).not.toHaveProperty('asrApiKey');
+    expect(store.settings).not.toHaveProperty('asrAppKey');
+    expect(await readFile(file(), 'utf8')).not.toMatch(/private-app|temporary-token/);
+    const reopened = await open();
+    expect(reopened.keys).toMatchObject({ asrAppKey: 'private-app', asr: 'temporary-token' });
+    expect(reopened.settings.asrKeySet).toBe(true);
+    expect(JSON.stringify(reopened.settings)).not.toMatch(/private-app|temporary-token/);
+    await expect(reopened.saveSettings({ ...DEFAULT_SETTINGS, asrAppKey: 'other-app' })).rejects.toThrow(/Token/);
+    expect(reopened.keys.asrAppKey).toBe('private-app');
+    await reopened.saveSettings({ ...DEFAULT_SETTINGS, asrApiKey: 'replacement' });
+    await reopened.saveSettings({ ...DEFAULT_SETTINGS, resume: '更新简历' });
+    expect((await open()).keys).toMatchObject({ asrAppKey: 'private-app', asr: 'replacement' });
+    await reopened.saveSettings({ ...DEFAULT_SETTINGS, asrApiKey: '' });
+    expect(reopened.settings.asrKeySet).toBe(false);
+    expect((await open()).keys).toMatchObject({ asrAppKey: '', asr: '' });
+  });
+
+  it.each([1, 2])('v%d 有旧密钥时沿用 Deepgram，否则默认阿里云', async schemaVersion => {
+    const { asrProvider: _provider, ...settings } = config;
+    const secrets = schemaVersion === 1
+      ? { llm: codec.encrypt('model-key') }
+      : { boundLlm: codec.encrypt(JSON.stringify({ endpoint: settings.baseUrl, key: 'model-key' })) };
+    const legacy = (asr: string) => JSON.stringify({ schemaVersion, settings, secrets: { ...secrets, asr } });
+    await writeFile(file(), legacy(''));
+    expect((await open()).settings).toMatchObject({ asrProvider: 'aliyun', asrKeySet: false });
+    await writeFile(file(), legacy(codec.encrypt('legacy-voice')));
+    expect((await open(false)).settings).toMatchObject({ asrProvider: 'deepgram', asrKeySet: false });
+    const store = await open();
+    expect(store.settings).toMatchObject({ asrProvider: 'deepgram', asrKeySet: true });
+    await store.saveSettings(store.settings);
+    expect((await open()).keys).toEqual({ asr: 'legacy-voice', llm: 'model-key', asrAppKey: '' });
+    const upgraded = JSON.parse(await readFile(file(), 'utf8'));
+    expect(upgraded.secrets.asr).toBeUndefined();
+    expect(upgraded.secrets.boundAsr).toBeTruthy();
+  });
+
+  it('服务绑定存于密文中，改写明文提供商不能复用阿里云 Token', async () => {
+    const store = await open();
+    await store.saveSettings(aliyun);
+    const data = JSON.parse(await readFile(file(), 'utf8'));
+    data.settings.asrProvider = 'deepgram';
+    await writeFile(file(), JSON.stringify(data));
+    const reopened = await open();
+    expect(reopened.settings.asrKeySet).toBe(false);
+    expect(reopened.keys).toMatchObject({ asr: '', asrAppKey: '' });
+  });
+
+  it.each([true, false])('切换服务时清除原凭据，不跨服务复用，系统凭据可用=%s', async encrypted => {
+    const store = await open(encrypted);
+    await store.saveSettings(aliyun);
+    expect(store.settings.asrKeySet).toBe(true);
+    expect(await readFile(file(), 'utf8')).not.toMatch(/private-app|temporary-token/);
+    expect((await open(encrypted)).settings.asrKeySet).toBe(encrypted);
+    await store.saveSettings(config);
+    expect(store.keys).toMatchObject({ asr: '', asrAppKey: '' });
+    await store.saveSettings({ ...config, asrApiKey: 'deepgram-key' });
+    await store.saveSettings(DEFAULT_SETTINGS);
+    expect(store.settings.asrKeySet).toBe(false);
+    expect(store.keys).toMatchObject({ asr: '', asrAppKey: '' });
+    expect((await open()).settings.asrKeySet).toBe(false);
   });
 });
 

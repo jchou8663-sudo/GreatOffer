@@ -12,7 +12,7 @@ function summary(session: InterviewSession): SessionSummary {
 
 export class Store {
   settings: Settings = { ...DEFAULT_SETTINGS };
-  keys = { llm: '', asr: '' };
+  keys = { llm: '', asr: '', asrAppKey: '' };
   private writes: Promise<unknown> = Promise.resolve();
   private summaries = new Map<string, SessionSummary>();
   constructor(readonly directory: string, readonly codec: SecretCodec) {}
@@ -21,15 +21,34 @@ export class Store {
     await mkdir(path.join(this.directory, 'sessions'), { recursive: true, mode: 0o700 });
     try {
       const data = JSON.parse(await readFile(path.join(this.directory, 'settings.json'), 'utf8'));
-      const parsed = settingsSchema.parse({ ...DEFAULT_SETTINGS, ...data.settings });
-      const { llmApiKey: _llm, asrApiKey: _asr, ...settings } = parsed;
+      // 旧版只有 Deepgram。即使系统凭据库暂时不可用，也不能将旧密文归到新的默认服务。
+      const legacyAsr = (data.schemaVersion == null || data.schemaVersion === 1 || data.schemaVersion === 2)
+        && typeof data.secrets?.asr === 'string' && !!data.secrets.asr.trim();
+      const parsed = settingsSchema.parse({
+        ...DEFAULT_SETTINGS, asrProvider: legacyAsr ? 'deepgram' : DEFAULT_SETTINGS.asrProvider, ...data.settings,
+      });
+      const { llmApiKey: _llm, asrApiKey: _asr, asrAppKey: _app, ...settings } = parsed;
       this.settings = { ...settings, llmKeySet: false, asrKeySet: false };
-      this.keys = { llm: '', asr: '' };
+      this.keys = { llm: '', asr: '', asrAppKey: '' };
       if (this.codec.available()) {
         // 首版在无密钥时写入空串，系统凭据库不能解密空数据。
         const decrypt = (value: unknown) => typeof value === 'string' && value.trim() ? this.codec.decrypt(value) : '';
-        this.keys.asr = decrypt(data.secrets?.asr);
-        if (data.schemaVersion === 2) {
+        if (data.schemaVersion === 3) {
+          const bindingText = decrypt(data.secrets?.boundAsr);
+          if (bindingText) {
+            const binding = JSON.parse(bindingText);
+            if (binding?.provider === settings.asrProvider && typeof binding.key === 'string' && binding.key) {
+              if (settings.asrProvider === 'deepgram') this.keys.asr = binding.key;
+              else if (typeof binding.appKey === 'string' && binding.appKey) {
+                this.keys.asr = binding.key;
+                this.keys.asrAppKey = binding.appKey;
+              }
+            }
+          }
+        } else if (legacyAsr && settings.asrProvider === 'deepgram') {
+          this.keys.asr = decrypt(data.secrets.asr);
+        }
+        if (data.schemaVersion === 2 || data.schemaVersion === 3) {
           const bindingText = decrypt(data.secrets?.boundLlm);
           if (bindingText) {
             const binding = JSON.parse(bindingText);
@@ -49,24 +68,35 @@ export class Store {
 
   private syncKeyFlags() {
     this.settings.llmKeySet = !!this.keys.llm;
-    this.settings.asrKeySet = !!this.keys.asr;
+    this.settings.asrKeySet = !!this.keys.asr && (this.settings.asrProvider === 'deepgram' || !!this.keys.asrAppKey);
   }
   async saveSettings(input: SettingsInput) {
-    const { llmApiKey, asrApiKey, ...plain } = settingsSchema.parse(input);
-    await this.enqueue(async () => {
+    const { llmApiKey, asrApiKey, asrAppKey, ...plain } = settingsSchema.parse(input);
+    const invalid = await this.enqueue(async () => {
       // 在写队列内判断地址，防止连续保存时以过期的服务地址复用密钥。
       const endpoint = modelEndpoint(plain.baseUrl);
       const retained = endpoint === modelEndpoint(this.settings.baseUrl) ? this.keys.llm : '';
-      const nextKeys = { llm: llmApiKey ?? retained, asr: asrApiKey ?? this.keys.asr };
+      const provider = plain.asrProvider;
+      const previous = provider === this.settings.asrProvider ? this.keys : undefined;
+      const asr = asrApiKey ?? previous?.asr ?? '';
+      // Token 可单独轮换。变更项目时必须同时给出 Token；显式清空 Token 则移除整组凭据。
+      const appKey = provider === 'aliyun' && asr ? asrAppKey || previous?.asrAppKey || '' : '';
+      if (provider === 'aliyun' && asrApiKey !== '') {
+        if (asrAppKey && !asrApiKey) return new Error('填写阿里云 AppKey 时请同时填写 Token');
+        if (asr && !appKey) return new Error('请同时填写阿里云 AppKey 和 Token');
+      }
+      const nextKeys = { llm: llmApiKey ?? retained, asr, asrAppKey: appKey };
       const secrets = this.codec.available() ? {
         boundLlm: nextKeys.llm ? this.codec.encrypt(JSON.stringify({ endpoint, key: nextKeys.llm })) : undefined,
-        asr: nextKeys.asr ? this.codec.encrypt(nextKeys.asr) : undefined,
+        boundAsr: asr ? this.codec.encrypt(JSON.stringify({ provider, key: asr, appKey })) : undefined,
       } : {};
-      await this.atomic('settings.json', JSON.stringify({ schemaVersion: 2, settings: plain, secrets }, null, 2));
+      await this.atomic('settings.json', JSON.stringify({ schemaVersion: 3, settings: plain, secrets }, null, 2));
       this.settings = { ...plain, llmKeySet: false, asrKeySet: false };
       this.keys = nextKeys;
       this.syncKeyFlags();
     });
+    // 校验不通过时没有发起磁盘写入，不能让退出时的 flush 报告持久化失败。
+    if (invalid) throw invalid;
   }
 
   private enqueue<T>(action: () => Promise<T>) {

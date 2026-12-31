@@ -4,6 +4,8 @@ export type ConnectionStatus = 'idle' | 'connecting' | 'listening' | 'error';
 export interface Settings {
   baseUrl: string;
   model: string;
+  asrProvider: 'aliyun' | 'deepgram';
+  // 只有 Deepgram 在请求中传模型和语言。阿里云通过 AppKey 选择项目。
   asrModel: string;
   asrLanguage: string;
   answerLanguage: 'zh' | 'en';
@@ -13,7 +15,9 @@ export interface Settings {
   llmKeySet: boolean;
   asrKeySet: boolean;
 }
-export type SettingsInput = Omit<Settings, 'llmKeySet' | 'asrKeySet'> & { llmApiKey?: string; asrApiKey?: string };
+export type SettingsInput = Omit<Settings, 'llmKeySet' | 'asrKeySet'> & {
+  llmApiKey?: string; asrApiKey?: string; asrAppKey?: string;
+};
 export interface Transcript { external?: boolean; id: string; text: string; source: AudioSource; at: number }
 export interface Latency {
   manualFirstMs?: number; asrMs?: number; queueMs?: number; firstTokenMs?: number; totalMs?: number; endToFirstMs?: number;
@@ -92,7 +96,7 @@ export const ZHIPU = {
 } as const;
 export const DEFAULT_SETTINGS: Settings = {
   baseUrl: ZHIPU.baseUrl, model: ZHIPU.model,
-  asrModel: 'nova-3', asrLanguage: 'zh-CN', answerLanguage: 'zh',
+  asrProvider: 'aliyun', asrModel: 'nova-3', asrLanguage: 'zh-CN', answerLanguage: 'zh',
   autoAnswer: false, resume: '', jobDescription: '', llmKeySet: false, asrKeySet: false,
 };
 export const emptySnapshot = (): Snapshot => ({

@@ -9,6 +9,7 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
   const [form, setForm] = useState<SettingsInput>({ ...state.settings });
   const [llmKey, setLlmKey] = useState('');
   const [asrKey, setAsrKey] = useState('');
+  const [asrAppKey, setAsrAppKey] = useState('');
   const [clearLlm, setClearLlm] = useState(false);
   const [clearAsr, setClearAsr] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -18,6 +19,9 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
   const changedService = modelEndpoint(form.baseUrl) !== modelEndpoint(state.settings.baseUrl);
   const hasCurrentKey = state.settings.llmKeySet && !changedService;
   const isZhipu = modelEndpoint(form.baseUrl) === ZHIPU.baseUrl;
+  const isAliyun = form.asrProvider === 'aliyun';
+  const changedAsr = form.asrProvider !== state.settings.asrProvider;
+  const hasAsrKey = state.settings.asrKeySet && !changedAsr;
   function changeService(value: string) {
     // 用户输入了新密钥之后再改地址时，也不能将输入框里的密钥带到其他服务。
     if (modelEndpoint(value) !== modelEndpoint(form.baseUrl)) {
@@ -31,15 +35,36 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
     update('model', model);
     setErrors(({ baseUrl, model, ...rest }) => rest);
   }
+  function updateAsrCredentials(appKey: string, key: string, clear = false) {
+    setAsrAppKey(appKey);
+    setAsrKey(key);
+    setClearAsr(clear);
+    setSaved(false);
+    setErrors(({ asrAppKey, asrApiKey, ...rest }) => rest);
+  }
+  function changeAsrProvider(provider: SettingsInput['asrProvider']) {
+    // 两家服务的凭据不可混用，切回原服务时也不恢复未保存的输入。
+    updateAsrCredentials('', '');
+    update('asrProvider', provider);
+    if (provider === 'aliyun' && !form.asrModel.trim()) update('asrModel', state.settings.asrModel);
+  }
   async function save(event: FormEvent) {
     event.preventDefault();
-    const input = { ...form, llmApiKey: clearLlm ? '' : llmKey.trim() || (changedService ? '' : undefined), asrApiKey: clearAsr ? '' : asrKey.trim() || undefined };
+    const appKey = isAliyun && !clearAsr ? asrAppKey.trim() : '';
+    const token = clearAsr ? '' : asrKey.trim();
+    const input = {
+      ...form,
+      llmApiKey: clearLlm ? '' : llmKey.trim() || (changedService ? '' : undefined),
+      asrApiKey: token || (clearAsr || changedAsr ? '' : undefined),
+      ...(appKey ? { asrAppKey: appKey } : {}),
+    };
     const parsed = settingsSchema.safeParse(input);
-    if (!parsed.success) {
-      setErrors(Object.fromEntries(parsed.error.issues.map(issue => [String(issue.path[0]), issue.message]))); return;
-    }
+    const issues: Record<string, string> = parsed.success ? {} : Object.fromEntries(parsed.error.issues.map(issue => [String(issue.path[0]), issue.message]));
+    if (isAliyun && token && !appKey && !hasAsrKey) issues.asrAppKey = '首次配置请同时填写阿里云 AppKey。';
+    if (appKey && !token) issues.asrApiKey = '填写 AppKey 时请同时填写临时 Token。';
+    if (!parsed.success || Object.keys(issues).length) { setErrors(issues); return; }
     setErrors({}); setSaving(true);
-    try { await api.saveSettings(parsed.data); setLlmKey(''); setAsrKey(''); setClearLlm(false); setClearAsr(false); setSaved(true); onSaved(); }
+    try { await api.saveSettings(parsed.data); setLlmKey(''); setAsrKey(''); setAsrAppKey(''); setClearLlm(false); setClearAsr(false); setSaved(true); onSaved(); }
     catch (error) { onError(error); } finally { setSaving(false); }
   }
   async function importFile() {
@@ -73,25 +98,62 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
         <label htmlFor="llm-key">API 密钥</label><div className={styles.keyInput}><KeyRound size={16} /><input id="llm-key" type="password" autoComplete="new-password" value={llmKey} maxLength={4096} onChange={e => { setLlmKey(e.target.value); setClearLlm(false); setSaved(false); }} placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : '输入模型服务的 API Key'} /></div>
         {hasCurrentKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm} onChange={e => { setClearLlm(e.target.checked); setSaved(false); }} />保存时移除现有模型密钥</label>}
       </section>
-      <section className={styles.formSection}><div className={styles.sectionHeading}><div><h2><Volume2 size={18} />实时语音转写</h2><p>Deepgram 流式识别，分别处理系统声音和麦克风。</p></div><span className={state.settings.asrKeySet ? styles.statusReady : styles.statusNeutral}>{state.settings.asrKeySet ? '密钥已配置' : '待配置'}</span></div>
-        <div className={styles.formGrid}>
-          <div>
-            <label htmlFor="asr-model">转写模型</label>
-            <input id="asr-model" required value={form.asrModel} maxLength={80} onChange={e => update('asrModel', e.target.value)} />
-            <small>默认模型为 {DEFAULT_SETTINGS.asrModel}。</small>
-          </div>
-          <div>
-            <label htmlFor="asr-language">识别语言</label>
-            <select id="asr-language" value={form.asrLanguage} onChange={e => update('asrLanguage', e.target.value)}>
-              <option value="zh-CN">中文普通话</option>
-              <option value="en-US">英语</option>
-              <option value="multi">多语言（需模型支持）</option>
-            </select>
-            <small>默认识别中文普通话。使用 Nova-3 转写中英混说时可选「多语言」。</small>
-          </div>
+      <section className={styles.formSection}>
+        <div className={styles.sectionHeading}>
+          <div><h2><Volume2 size={18} />实时语音转写</h2><p>系统声音和麦克风分别识别。</p></div>
+          <span className={hasAsrKey ? styles.statusReady : styles.statusNeutral}>{hasAsrKey ? '凭据已配置' : '待配置'}</span>
         </div>
-        <label htmlFor="asr-key">Deepgram API 密钥</label><div className={styles.keyInput}><KeyRound size={16} /><input id="asr-key" type="password" autoComplete="new-password" maxLength={4096} value={asrKey} onChange={e => { setAsrKey(e.target.value); setClearAsr(false); setSaved(false); }} placeholder={state.settings.asrKeySet ? '已配置，留空保留现有密钥' : '输入 Deepgram API Key'} /></div>
-        {state.settings.asrKeySet && <label className={styles.checkLabel}><input type="checkbox" checked={clearAsr} onChange={e => { setClearAsr(e.target.checked); setSaved(false); }} />保存时移除现有转写密钥</label>}
+        <label htmlFor="asr-provider">转写服务</label>
+        <select id="asr-provider" value={form.asrProvider} disabled={!!state.captureMode || saving}
+          onChange={e => changeAsrProvider(e.target.value as SettingsInput['asrProvider'])}>
+          <option value="aliyun">阿里云实时语音识别（NLS）</option>
+          <option value="deepgram">Deepgram</option>
+        </select>
+        {state.captureMode && <small>请先暂停采集，再切换转写服务。</small>}
+        {changedAsr && state.settings.asrKeySet && <p className={styles.fieldError} role="status">转写服务已变更。保存后将清除旧服务凭据，留空则需稍后配置新服务。</p>}
+        {isAliyun ? <>
+          <small>在阿里云智能语音交互控制台的项目中选择 16 kHz 模型和识别语言。</small>
+          <div className={styles.formGrid}>
+            <div>
+              <label htmlFor="asr-app-key">阿里云 AppKey</label>
+              <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-app-key" type="password" autoComplete="new-password"
+                maxLength={256} value={asrAppKey} onChange={e => updateAsrCredentials(e.target.value, asrKey)}
+                placeholder={hasAsrKey ? '留空保留原项目' : '输入项目 AppKey'} /></div>
+              {errors.asrAppKey && <p className={styles.fieldError} role="alert">{errors.asrAppKey}</p>}
+            </div>
+            <div>
+              <label htmlFor="asr-token">阿里云临时 Token</label>
+              <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-token" type="password" autoComplete="new-password"
+                maxLength={4096} value={asrKey} onChange={e => updateAsrCredentials(asrAppKey, e.target.value)}
+                placeholder={hasAsrKey ? '留空保留现有 Token' : '输入临时 Token'} /></div>
+              {errors.asrApiKey && <p className={styles.fieldError} role="alert">{errors.asrApiKey}</p>}
+              <small>Token 过期后只需更新此项。请勿填写 AccessKey Secret。</small>
+            </div>
+          </div>
+        </> : <>
+          <div className={styles.formGrid}>
+            <div>
+              <label htmlFor="asr-model">转写模型</label>
+              <input id="asr-model" required value={form.asrModel} maxLength={80} onChange={e => update('asrModel', e.target.value)} />
+              <small>默认模型为 {DEFAULT_SETTINGS.asrModel}。</small>
+            </div>
+            <div>
+              <label htmlFor="asr-language">识别语言</label>
+              <select id="asr-language" value={form.asrLanguage} onChange={e => update('asrLanguage', e.target.value)}>
+                <option value="zh-CN">中文普通话</option>
+                <option value="en-US">英语</option>
+                <option value="multi">多语言（需模型支持）</option>
+              </select>
+              <small>默认识别中文普通话。使用 Nova-3 转写中英混说时可选「多语言」。</small>
+            </div>
+          </div>
+          <label htmlFor="asr-key">Deepgram API 密钥</label>
+          <div className={styles.keyInput}><KeyRound size={16} /><input id="asr-key" type="password" autoComplete="new-password"
+            maxLength={4096} value={asrKey} onChange={e => updateAsrCredentials('', e.target.value)}
+            placeholder={hasAsrKey ? '已配置，留空保留现有密钥' : '输入 Deepgram API Key'} /></div>
+        </>}
+        {hasAsrKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearAsr}
+          onChange={e => updateAsrCredentials('', '', e.target.checked)} />保存时移除现有转写凭据</label>}
       </section>
       <section className={styles.formSection}><h2>回答偏好</h2><div className={styles.formGrid}><div><label htmlFor="answer-language">回答语言</label><select id="answer-language" value={form.answerLanguage} onChange={e => update('answerLanguage', e.target.value as 'zh' | 'en')}><option value="zh">中文</option><option value="en">English</option></select></div><div><label className={styles.checkLabel}><input type="checkbox" checked={form.autoAnswer} onChange={e => update('autoAnswer', e.target.checked)} />检测到问题时自动生成回答</label><small>使用停顿和问句关键词判断。默认关闭；双路采集时仅响应系统声音。</small></div></div></section>
       <p className={styles.smallNote}><LockKeyhole size={15} />{state.secretStorage === 'encrypted' ? '密钥使用系统凭据加密，界面不会读取已保存的密钥。' : '当前系统没有可用的安全凭据存储。密钥仅在本次运行中保留，退出后需重新输入。'}</p>

@@ -5,14 +5,15 @@ import {
 } from '../../src/shared/types';
 import { modelEndpoint } from '../../src/shared/validation';
 import { createDemoSession } from '../../src/shared/demo';
-import { DeepgramConnection, type ASRResult } from './asr';
+import { createASR, type ASRConnection, type ASRResult } from './asr';
 import { QuestionDetector } from './questions';
 import { streamAnswer, TruncatedAnswerError } from './llm';
 import { Store } from './store';
 
 export class Engine {
   state: Snapshot = emptySnapshot();
-  private channels = new Map<AudioSource, DeepgramConnection>();
+  private channels = new Map<AudioSource, ASRConnection>();
+  private switchingASR = false;
   private detectors = { system: new QuestionDetector(), mic: new QuestionDetector() };
   private lastTranscript: Partial<Record<AudioSource, { transcriptId: string; confirmedAt: number; speechEnd?: number }>> = {};
   private generation?: AbortController;
@@ -42,7 +43,13 @@ export class Engine {
 
   async saveSettings(input: SettingsInput) {
     const oldEndpoint = modelEndpoint(this.state.settings.baseUrl);
-    await this.store.saveSettings(input);
+    // 避免两路音频因切换服务或重连而流向不同提供商。
+    if (this.switchingASR) throw new Error('正在切换转写服务，请稍候');
+    const switching = input.asrProvider !== this.state.settings.asrProvider;
+    if (switching && (this.state.captureMode || this.channels.size)) throw new Error('请先暂停采集再切换转写服务');
+    if (switching) this.switchingASR = true;
+    try { await this.store.saveSettings(input); }
+    finally { if (switching) this.switchingASR = false; }
     this.state.settings = { ...this.store.settings };
     if (oldEndpoint !== modelEndpoint(input.baseUrl) || !input.autoAnswer || !this.store.keys.llm) {
       this.state.queue = [];
@@ -138,6 +145,7 @@ export class Engine {
   setCaptureMode(mode: CaptureMode | null) {
     if (mode) {
       this.active();
+      if (this.switchingASR) throw new Error('正在切换转写服务，请稍候');
       if (this.state.captureMode && mode !== this.state.captureMode) throw new Error('切换模式前请先暂停采集');
       if (this.pausedMode !== mode) { this.state.queue = []; this.state.queuePaused = false; }
       this.pausedMode = mode;
@@ -176,9 +184,8 @@ export class Engine {
     this.active();
     const mode = this.state.captureMode;
     if (!mode || (mode !== 'dual' && source !== mode)) throw new Error('请先选择对应的采集模式');
-    if (!this.store.keys.asr) throw new Error('请先在设置中填写 Deepgram 密钥');
     if (this.channels.has(source)) throw new Error('该音频源已经在采集');
-    const channel = new DeepgramConnection(result => {
+    const channel = createASR(this.store.settings, this.store.keys, result => {
       if (this.channels.get(source) === channel) this.receive(source, result);
     }, message => {
       if (this.channels.get(source) !== channel) return;
@@ -189,7 +196,7 @@ export class Engine {
     this.state.audioErrors[source] = '';
     this.state.asr[source] = 'connecting'; this.emit();
     try {
-      await channel.start(this.store.keys.asr, this.state.settings.asrModel, this.state.settings.asrLanguage);
+      await channel.start();
       if (this.channels.get(source) === channel && this.state.asr[source] === 'connecting') {
         this.state.asr[source] = 'listening';
         this.pump();

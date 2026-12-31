@@ -76,18 +76,18 @@ describe('streaming answer protocol', () => {
 });
 
 describe('local persistence and validation', () => {
-  it('defaults to Nova-3 Mandarin and respects saved transcription settings on restart', async () => {
+  it('defaults to Aliyun and respects saved Deepgram settings on restart', async () => {
     const fresh = await store();
-    expect(fresh.settings).toMatchObject({ asrModel: 'nova-3', asrLanguage: 'zh-CN' });
-    await fresh.saveSettings({ ...fresh.settings, asrModel: 'nova-2', asrLanguage: 'en-US' });
+    expect(fresh.settings).toMatchObject({ asrProvider: 'aliyun', asrKeySet: false });
+    await fresh.saveSettings({ ...fresh.settings, asrProvider: 'deepgram', asrModel: 'nova-2', asrLanguage: 'en-US' });
 
     const reopened = new Store(fresh.directory, fresh.codec);
     await reopened.init();
-    expect(reopened.settings).toMatchObject({ asrModel: 'nova-2', asrLanguage: 'en-US' });
+    expect(reopened.settings).toMatchObject({ asrProvider: 'deepgram', asrModel: 'nova-2', asrLanguage: 'en-US' });
   });
   it('round-trips encrypted secrets, preserves omitted keys and explicitly removes keys', async () => {
     const s = await store();
-    await s.saveSettings({ ...DEFAULT_SETTINGS, llmApiKey: 'very-private-key', asrApiKey: 'asr-private-key' });
+    await s.saveSettings({ ...DEFAULT_SETTINGS, llmApiKey: 'very-private-key', asrAppKey: 'test-app', asrApiKey: 'asr-private-key' });
     const disk = await readFile(path.join(s.directory, 'settings.json'), 'utf8');
     expect(disk).not.toContain('very-private-key'); expect(disk).not.toContain('asr-private-key');
     const reopened = new Store(s.directory, s.codec); await reopened.init(); expect(reopened.keys.llm).toBe('very-private-key');

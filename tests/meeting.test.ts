@@ -39,7 +39,7 @@ async function setup(generate: typeof streamAnswer = async (_cfg, _key, _session
   const engine = new Engine(store, publish, generate, 'ws://127.0.0.1:' + (server.address() as { port: number }).port);
   await engine.init('win32', 'test');
   cleanup.push(() => engine.shutdown());
-  await engine.saveSettings({ ...DEFAULT_SETTINGS, llmApiKey: 'test', asrApiKey: 'test', autoAnswer: true });
+  await engine.saveSettings({ ...DEFAULT_SETTINGS, asrProvider: 'deepgram', llmApiKey: 'test', asrApiKey: 'test', autoAnswer: true });
   await engine.newSession();
   engine.setCaptureMode('dual');
   await engine.startAudio('system');

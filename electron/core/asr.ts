@@ -1,6 +1,34 @@
 import WebSocket from 'ws';
+import type { Settings } from '../../src/shared/types';
+import { AliyunConnection } from './aliyun';
 
 export interface ASRResult { text: string; final: boolean; speechFinal: boolean; speechEnd?: number }
+export interface ASRConnection {
+  start(): Promise<void>;
+  send(data: ArrayBuffer): void;
+  finalize(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+// 预检和实际采集从同一份配置创建通道，测试端点只允许由主进程注入。
+export function createASR(
+  settings: Settings, keys: { asr: string; asrAppKey: string },
+  onTranscript: (result: ASRResult) => void, onError: (message: string) => void, endpoint?: string,
+): ASRConnection {
+  if (settings.asrProvider === 'aliyun') {
+    if (!keys.asrAppKey || !keys.asr) throw new Error('请先在设置中填写阿里云 AppKey 和临时 Token');
+    return new AliyunConnection(keys.asr, keys.asrAppKey, onTranscript, onError, endpoint);
+  }
+  if (!keys.asr) throw new Error('请先在设置中填写 Deepgram 密钥');
+  const connection = new DeepgramConnection(onTranscript, onError, endpoint);
+  return {
+    start: () => connection.start(keys.asr, settings.asrModel, settings.asrLanguage),
+    send: data => connection.send(data),
+    finalize: () => connection.finalize(),
+    stop: () => connection.stop(),
+  };
+}
+
 export class DeepgramConnection {
   private socket?: WebSocket;
   private keepAlive?: ReturnType<typeof setInterval>;

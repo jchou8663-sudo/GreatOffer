@@ -14,6 +14,8 @@ export const endpointSchema = z.string().trim().url().max(2000).refine(value => 
 }, '服务地址须使用 HTTPS；本机服务可使用 HTTP，地址中不能包含账号、参数或片段');
 export const settingsSchema = z.object({
   baseUrl: endpointSchema, model: z.string().trim().min(1).max(120),
+  asrProvider: z.enum(['aliyun', 'deepgram']),
+  asrAppKey: z.string().trim().max(256).optional(),
   asrModel: z.string().trim().min(1).max(80), asrLanguage: z.enum(['zh-CN', 'en-US', 'multi']),
   answerLanguage: z.enum(['zh', 'en']), autoAnswer: z.boolean(),
   resume: z.string().max(30000), jobDescription: z.string().max(10000),

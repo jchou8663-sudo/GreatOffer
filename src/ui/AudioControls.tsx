@@ -72,7 +72,10 @@ export function useAudioControls(state: Snapshot, onError: (error: unknown) => v
   function startAll() {
     if (active || starting.current || stopping.current) return;
     if (!isDesktop) return onError(new Error('音频采集需要桌面版'));
-    if (!state.settings.asrKeySet) return onError(new Error('请先在「服务与设置」填写 Deepgram 密钥，再开始采集'));
+    if (!state.settings.asrKeySet) {
+      const required = state.settings.asrProvider === 'aliyun' ? '阿里云 AppKey 和临时 Token' : 'Deepgram 密钥';
+      return onError(new Error(`请先在「服务与设置」填写${required}，再开始采集`));
+    }
     setWorking(true);
     starting.current = (async () => {
       if (!state.session || state.session.endedAt) await api.newSession();
