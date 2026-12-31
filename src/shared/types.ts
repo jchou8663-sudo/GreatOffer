@@ -2,6 +2,7 @@ export type AudioSource = 'system' | 'mic';
 export type CaptureMode = 'system' | 'dual' | 'mic';
 export type ConnectionStatus = 'idle' | 'connecting' | 'listening' | 'error';
 export interface Settings {
+  shortcuts?: import('./shortcuts').Shortcuts;
   baseUrl: string;
   model: string;
   asrProvider: 'aliyun' | 'deepgram';
@@ -24,6 +25,7 @@ export interface Latency {
 }
 export interface Answer {
   metrics?: Latency;
+  transcriptIds?: string[];
   id: string; question: string; text: string; at: number;
   status: 'streaming' | 'complete' | 'cancelled' | 'error' | 'truncated';
   error?: string; hasImage?: boolean;
@@ -31,9 +33,16 @@ export interface Answer {
 export interface InterviewSession {
   id: string; title: string; startedAt: number; endedAt?: number; demo?: boolean;
   transcripts: Transcript[]; answers: Answer[];
+  favoriteIds?: string[];
 }
-export interface SessionSummary { id: string; title: string; startedAt: number; endedAt?: number; answerCount: number; demo?: boolean }
-export interface PendingQuestion { id: string; transcriptId?: string; confirmedAt?: number; question: string; at: number; speechEnd?: number }
+export type SessionReview = Pick<InterviewSession, 'answers' | 'favoriteIds'>;
+export interface SessionSummary { id: string; title: string; startedAt: number; endedAt?: number; answerCount: number; favoriteCount?: number; demo?: boolean }
+export interface PendingQuestion {
+  id: string; transcriptId?: string; confirmedAt?: number; question: string; at: number; speechEnd?: number;
+  manual?: boolean; pressedAt?: number; transcriptIds?: string[];
+  // 纯文字排队时的上下文截止位置。null 表示当时还没有转写。
+  contextEnd?: string | null;
+}
 export const OVERLAY_SHORTCUTS = {
   previous: 'CommandOrControl+Shift+PageUp',
   next: 'CommandOrControl+Shift+PageDown',
@@ -56,12 +65,12 @@ export interface Snapshot {
   overlayVisible: boolean; shortcutRegistered: boolean; notice: string | null;
   overlayShortcuts: OverlayCommand[] | null;
 }
-export interface AnswerRequest { question: string; image?: string; sessionId?: string; transcriptIds?: string[] }
+export interface AnswerRequest { question: string; image?: string; sessionId?: string; transcriptIds?: string[]; enqueue?: boolean }
 export interface StatePatch {
   changes: Partial<Omit<Snapshot, 'session'>>;
   session?: {
     id: string; title: string; endedAt?: number;
-    transcript?: Transcript; answer?: Answer;
+    transcript?: Transcript; answer?: Answer; favoriteIds?: string[];
   };
 }
 export type StateUpdate = Snapshot | StatePatch;
@@ -71,14 +80,18 @@ export interface DesktopAPI {
   snapshot(): Promise<Snapshot>;
   onSnapshot(callback: (state: StateUpdate) => void): () => void;
   saveSettings(settings: SettingsInput): Promise<Snapshot>;
+  setAutoAnswer(enabled: boolean): Promise<void>;
   newSession(): Promise<void>;
   endSession(): Promise<void>;
   openSession(id: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
+  reviewAnswers(id: string): Promise<SessionReview>;
+  renameSession(id: string, title: string): Promise<void>;
+  favoriteAnswer(id: string, answerId: string, favorite: boolean): Promise<string[]>;
   exportSession(): Promise<string | null>;
   importResume(): Promise<string | null>;
   answer(request: AnswerRequest): Promise<void>;
-  cutQuestion(sessionId: string, source: AudioSource): Promise<void>;
+  cutQuestion(sessionId: string, source: AudioSource, enqueue?: boolean): Promise<void>;
   resumeQueue(): Promise<void>;
   removeQueued(id: string): Promise<void>;
   probe(kind: 'asr' | 'llm'): Promise<number>;
@@ -90,6 +103,9 @@ export interface DesktopAPI {
   stopAudio(source: AudioSource): Promise<void>;
   captureScreen(): Promise<string>;
   toggleOverlay(): Promise<void>;
+  setOverlayOpacity(value: number): Promise<void>;
+  pauseCapture(): Promise<void>;
+  onPauseCapture(callback: () => void): () => void;
   demo(): Promise<void>;
   dismissNotice(): Promise<void>;
   showMain(): Promise<void>;

@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { createPublisher } from '../src/shared/updates';
 import { OVERLAY_SHORTCUTS, type OverlayCommand, type Snapshot } from '../src/shared/types';
+import { shortcutsFor, type Shortcuts } from '../src/shared/shortcuts';
 import { probeService } from './core/probes';
 import { Engine, friendlyError } from './core/engine';
 import { Store, exportMarkdown } from './core/store';
@@ -57,11 +58,11 @@ function syncOverlayShortcuts(state: Snapshot) {
   if (needed === (state.overlayShortcuts !== null)) return;
   if (needed) {
     const commands = Object.keys(OVERLAY_SHORTCUTS) as OverlayCommand[];
-    state.overlayShortcuts = commands.filter(command => globalShortcut.register(OVERLAY_SHORTCUTS[command], () => {
+    state.overlayShortcuts = commands.filter(command => globalShortcut.register(shortcutsFor(state.settings)[command], () => {
       if (engine.state.overlayVisible) overlayWindow?.webContents.send('shortcut:overlay', command);
     }));
   } else {
-    for (const command of state.overlayShortcuts ?? []) globalShortcut.unregister(OVERLAY_SHORTCUTS[command]);
+    for (const command of state.overlayShortcuts ?? []) globalShortcut.unregister(shortcutsFor(state.settings)[command]);
     state.overlayShortcuts = null;
   }
   engine.state.overlayShortcuts = state.overlayShortcuts;
@@ -86,17 +87,34 @@ function toggleOverlay() {
   syncOverlayVisibility();
 }
 
-const answerAccelerator = 'CommandOrControl+Enter';
+let installed: Shortcuts | undefined;
+
+// 仅在已保存的绑定发生变化时重注册。更改提问键后必须由用户重新启用全局提问。
+function syncBindings(state: Snapshot) {
+  const keys = shortcutsFor(state.settings);
+  if (quitting || (installed && (Object.keys(keys) as (keyof Shortcuts)[]).every(key => installed![key] === keys[key]))) return;
+  if (installed) {
+    for (const command of state.overlayShortcuts ?? []) globalShortcut.unregister(installed[command]);
+    state.overlayShortcuts = engine.state.overlayShortcuts = null;
+    if (state.shortcutRegistered) globalShortcut.unregister(installed.toggle);
+    if (state.answerShortcut && installed.answer !== keys.answer) {
+      globalShortcut.unregister(installed.answer);
+      state.answerShortcut = engine.state.answerShortcut = false;
+    }
+  }
+  installed = keys;
+  state.shortcutRegistered = engine.state.shortcutRegistered = globalShortcut.register(keys.toggle, toggleOverlay);
+}
 
 function enableShortcut(enabled: boolean) {
   if (enabled === engine.state.answerShortcut) return;
   if (enabled) {
     if (!engine.state.captureMode) throw new Error('请先开始采集');
-    const success = globalShortcut.register(answerAccelerator, () => {
+    const success = globalShortcut.register(shortcutsFor(engine.state.settings).answer, () => {
       if (engine.state.captureMode && engine.state.answerShortcut) mainWindow?.webContents.send('shortcut:answer');
     });
     if (!success) throw new Error('提问快捷键已被占用，请使用工作台按钮');
-  } else globalShortcut.unregister(answerAccelerator);
+  } else globalShortcut.unregister(shortcutsFor(engine.state.settings).answer);
   engine.state.answerShortcut = enabled;
   engine.emit();
 }
@@ -113,17 +131,22 @@ function registerIPC() {
   };
   handle('state:get', () => engine.state);
   handle('settings:save', value => engine.saveSettings(settingsSchema.parse(value)));
+  handle('settings:auto-answer', value => engine.setAutoAnswer(z.boolean().parse(value)));
   handle('session:new', () => engine.newSession());
   handle('session:end', () => engine.endSession());
   handle('session:open', id => engine.openSession(idSchema.parse(id)));
   handle('session:delete', id => engine.deleteSession(idSchema.parse(id)));
+  handle('session:review', id => engine.reviewAnswers(idSchema.parse(id)));
+  handle('session:rename', value => engine.renameSession(idSchema.parse(value?.id), z.string().trim().min(1).max(120).parse(value?.title)));
+  handle('session:favorite', value => engine.favoriteAnswer(idSchema.parse(value?.id), idSchema.parse(value?.answerId), z.boolean().parse(value?.favorite)));
   handle('session:demo', () => engine.demo());
   handle('answer:start', request => {
     const parsed = answerSchema.parse(request);
     if (!parsed.sessionId) throw new Error('请先确认当前会话');
     return engine.answer(parsed);
   });
-  handle('answer:cut', value => engine.cutQuestion(idSchema.parse(value?.sessionId), sourceSchema.parse(value?.source)));
+  handle('answer:cut', value => engine.cutQuestion(idSchema.parse(value?.sessionId), sourceSchema.parse(value?.source),
+    z.boolean().optional().parse(value?.enqueue)));
   handle('answer:resume', () => engine.resumeQueue());
   handle('answer:remove', id => engine.removeQueued(idSchema.parse(id)));
   handle('service:probe', value => probeService(engine.store, z.enum(['llm', 'asr']).parse(value)));
@@ -139,6 +162,14 @@ function registerIPC() {
     if (parsed.success && data instanceof ArrayBuffer && data.byteLength > 0 && data.byteLength <= 64000 && data.byteLength % 2 === 0) engine.sendAudio(parsed.data, data);
   });
   handle('overlay:toggle', toggleOverlay);
+  handle('overlay:opacity', value => {
+    if (process.platform === 'linux') throw new Error('当前系统不支持调整窗口透明度');
+    overlayWindow?.setOpacity(z.number().min(.45).max(1).parse(value));
+  });
+  // 采集设备和音频缓冲由工作台持有，悬浮窗复用其完整的暂停流程。
+  handle('overlay:pause', () => {
+    if (engine.state.captureMode) mainWindow?.webContents.send('capture:pause');
+  });
   handle('window:main', () => { mainWindow?.show(); mainWindow?.focus(); });
   handle('notice:dismiss', () => { engine.state.notice = null; engine.emit(); });
   handle('resume:import', async () => {
@@ -177,10 +208,11 @@ app.whenReady().then(async () => {
     for (const win of [mainWindow, overlayWindow]) if (win && !win.isDestroyed()) win.webContents.send('state:changed', update);
   });
   engine = new Engine(new Store(app.getPath('userData'), codec), state => {
+    syncBindings(state);
     syncOverlayShortcuts(state);
     // 全局提问仅按本次采集显式开启，暂停、结束和切换会话时归还快捷键。
     if (!state.captureMode && state.answerShortcut) {
-      globalShortcut.unregister(answerAccelerator);
+      globalShortcut.unregister(shortcutsFor(engine.state.settings).answer);
       engine.state.answerShortcut = state.answerShortcut = false;
     }
     publish(state);
@@ -205,8 +237,7 @@ app.whenReady().then(async () => {
     } catch { callback(null); }
   });
   createMainWindow();
-  engine.state.shortcutRegistered = globalShortcut.register('CommandOrControl+Shift+Space', toggleOverlay);
-  engine.emit();
+
 }).catch(error => { dialog.showErrorBox('启动失败', friendlyError(error)); app.exit(1); });
 
 let savedBeforeQuit = false;

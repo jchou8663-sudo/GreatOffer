@@ -1,0 +1,140 @@
+.panel {
+  container-type: inline-size;
+  max-width: 100%;
+}
+
+.panel > header > .actions { gap: 12px; }
+.actions button {
+  color: var(--text);
+  font-size: 13px;
+  min-width: 40px;
+  gap: 8px;
+}
+.actions button:hover:not(:disabled), .footer button:hover:not(:disabled), .timings button:hover { background: var(--raised); }
+
+.reader {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 0 clamp(16px, 3.3cqi, 28px) 20px;
+}
+.reader:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.reader > h3 {
+  padding: 14px 0 12px;
+  font-size: clamp(19px, 3.3cqi, 26px);
+  font-weight: 650;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.empty {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+.empty svg { color: var(--accent); margin-bottom: 6px; }
+.empty h3 { font-size: 17px; font-weight: 500; }
+.empty p { color: var(--muted); }
+
+.footer {
+  flex: 0 0 56px;
+  border-top: 1px solid var(--line);
+  margin: 0 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.footer nav { display: flex; align-items: center; gap: 16px; }
+.footer nav button, .footer .expand { min-width: 40px; padding: 0 6px; gap: 4px; }
+.footer .expand { justify-self: start; gap: 6px; }
+.expand[aria-expanded="true"] { color: var(--accent); }
+.expand[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.follow { justify-self: end; }
+.follow > span { font-size: 12px; color: var(--muted); padding-right: 6px; }
+.follow button { min-width: 40px; color: var(--accent); gap: 4px; padding: 0 10px; }
+.follow .unread { background: oklch(29% .038 78); font-weight: 500; }
+.timings {
+  flex-shrink: 0;
+  padding: 0 8px 10px;
+  margin: 0 16px;
+  border-top: 1px solid var(--line);
+  max-height: 36%;
+  overflow: auto;
+  font-size: 13px;
+}
+.timings > div { display: flex; align-items: center; justify-content: space-between; }
+.timings > div > button { width: auto; color: var(--accent); font-size: 12px; }
+.timings > div > button::after { content: attr(aria-label); }
+.timings > p { font-size: 12px; color: var(--muted); margin-bottom: 0; }
+
+.directory {
+  width: min(540px, calc(100vw - 24px));
+  max-height: min(570px, calc(100dvh - 36px));
+  padding: 12px 18px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  color: var(--text);
+  background: var(--panel);
+  margin: auto;
+}
+.directory[open] { display: flex; flex-direction: column; gap: 12px; }
+.directory::backdrop { background: rgb(0 0 0 / .58); }
+.directory header { display: flex; justify-content: space-between; align-items: center; }
+.directory label { position: relative; display: flex; align-items: center; }
+.directory label svg { position: absolute; left: 12px; color: var(--muted); }
+.directory input { padding-left: 38px; color-scheme: dark; }
+.results { overflow-y: auto; overscroll-behavior: contain; }
+.results > p { padding: 16px; color: var(--muted); text-align: center; }
+.results button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 10px 8px;
+  text-align: left;
+  line-height: 1.55;
+}
+.results button:hover { background: var(--raised); }
+.results button[aria-current="true"] { background: oklch(28% .025 78); color: var(--accent); }
+.results button:focus-visible { outline-offset: -2px; }
+.results button span:first-child { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.results button span:nth-child(2) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.results [data-status] { font-size: 12px; color: var(--muted); }
+.results [data-status="error"], .results [data-status="truncated"] { color: var(--red); }
+.results [data-status="streaming"] { color: var(--green); }
+
+/* 分栏宽度可以单独调整。窄栏保留图标、可访问名称与点击范围。 */
+@container (max-width: 520px) {
+  .panel > header > .actions { gap: 2px; }
+  .actions button { gap: 5px; }
+  .footer { margin: 0 10px; gap: 4px; }
+  .footer nav { gap: 4px; }
+  .footer nav button span, .expand svg:last-child { display: none; }
+  .follow button { padding: 0 6px; }
+}
+@container (max-width: 430px) {
+  .actions button:not(:first-child) span { display: none; }
+  .expand span { display: none; }
+  .footer { grid-template-columns: auto minmax(0, 1fr) auto; font-size: 12px; }
+  .footer nav { justify-self: center; gap: 0; }
+}
+@container (max-width: 360px) {
+  .actions button span, .follow button span { display: none; }
+  .follow > span { font-size: 11px; padding: 0; }
+}

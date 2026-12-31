@@ -4,6 +4,7 @@ import { ANSWER_LIMIT, TRANSCRIPT_LIMIT, type Snapshot, type StateUpdate } from 
 export function createPublisher(send: (update: StateUpdate) => void) {
   let previous: Snapshot | undefined;
   let transcriptId: string | undefined;
+  let favorites: string[] | undefined;
   let answerVersion = '';
   return (next: Snapshot) => {
     const { session, settings, history, queue, ...fields } = next;
@@ -22,12 +23,14 @@ export function createPublisher(send: (update: StateUpdate) => void) {
         },
         session: session ? {
           id: session.id, title: session.title, endedAt: session.endedAt,
+          ...(favorites === session.favoriteIds ? {} : { favoriteIds: session.favoriteIds ?? [] }),
           transcript: transcriptId !== transcript?.id ? transcript : undefined,
           answer: answerVersion !== version ? answer : undefined,
         } : undefined,
       });
     }
     transcriptId = transcript?.id;
+    favorites = session?.favoriteIds;
     answerVersion = version;
     previous = next;
   };
@@ -43,6 +46,7 @@ export function applyUpdate(state: Snapshot, update: StateUpdate): Snapshot {
   const { answers, transcripts } = state.session;
   next.session = {
     ...state.session, title: patch.title, endedAt: patch.endedAt,
+    ...(patch.favoriteIds ? { favoriteIds: patch.favoriteIds } : {}),
     transcripts: transcript ? [...transcripts, transcript].slice(-TRANSCRIPT_LIMIT) : transcripts,
     answers: !answer ? answers : answer.id === answers.at(-1)?.id
       ? [...answers.slice(0, -1), answer] : [...answers, answer].slice(-ANSWER_LIMIT),

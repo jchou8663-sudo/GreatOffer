@@ -1,0 +1,38 @@
+header button.pause {
+  width: auto;
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--text);
+  font-size: 12px;
+}
+div.content { padding: 0 clamp(14px, 4vw, 22px) 16px; overflow-wrap: anywhere; }
+.content > span:first-child { padding-top: 14px; font-size: 11px; }
+div.content > h2 { margin: 6px 0 14px; line-height: 1.5; }
+.compact::before { content: ''; display: block; height: 10px; }
+
+.settings {
+  width: min(350px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 16px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  font-size: 13px;
+}
+.settings::backdrop { background: rgb(0 0 0 / .58); }
+.settings h2 { margin-bottom: 8px; }
+.settings label {
+  display: grid;
+  grid-template-columns: auto 1fr 42px;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+}
+.settings input[type="range"] { margin: 0; padding: 0; height: 30px; accent-color: var(--accent); }
+.settings label span { text-align: right; font-variant-numeric: tabular-nums; }
+.settings p { color: var(--muted); font-size: 12px; }
+.settings .mode { display: flex; gap: 8px; cursor: pointer; }
+.settings > div { display: flex; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--line); }
+.settings > div button:first-child { color: var(--muted); }

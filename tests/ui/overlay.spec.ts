@@ -5,10 +5,11 @@ const answer = (n: number): Answer => ({
   id: String(n), at: n, status: 'complete', question: `第${n}题`, text: `回答${n}。`.repeat(n === 1 ? 200 : 1),
 });
 
-async function openOverlay(page: Page) {
+async function openOverlay(page: Page, platform = 'browser') {
   const session = { id: 'first', title: '练习', startedAt: 1, transcripts: [], answers: [answer(1), answer(2)] };
-  const state = { ...emptySnapshot(), overlayVisible: true, session };
+  const state = { ...emptySnapshot(), platform, overlayVisible: true, session };
   await page.addInitScript(initial => {
+    const calls: (number | string)[] = [];
     const desktop: Partial<DesktopAPI> = {
       snapshot: async () => initial,
       onSnapshot: notify => {
@@ -18,13 +19,19 @@ async function openOverlay(page: Page) {
       },
       onAnswerShortcut: () => () => {},
       onOverlayShortcut: () => () => {},
+      setOverlayOpacity: async value => { calls.push(value); },
+      pauseCapture: async () => { calls.push('pause'); },
     };
     Object.defineProperty(window, 'desktop', { value: desktop });
+    Object.defineProperty(window, 'overlayCalls', { value: calls });
   }, state);
   await page.goto('/#/overlay');
   await expect(page.getByRole('heading')).toHaveText('第2题');
   const send = (data: StateUpdate) => page.evaluate(detail => window.dispatchEvent(new CustomEvent('test-update', { detail })), data);
   return {
+    calls: () => page.evaluate(() => (window as unknown as { overlayCalls: (number | string)[] }).overlayCalls),
+    capture: (on: boolean) => send({ changes: { revision: ++state.revision, captureMode: on ? 'mic' : null,
+      asr: { mic: on ? 'listening' : 'idle', system: 'idle' } } }),
     push: (item: Answer) => send({ changes: { revision: ++state.revision }, session: { id: session.id, title: session.title, answer: item } }),
     replace: (answers: Answer[], id = session.id) => send({ ...state, revision: ++state.revision, session: { ...session, id, answers } }),
   };
@@ -70,4 +77,45 @@ test('回看的题目超出保留上限时显示仍在列表的最早一题，�
   await expect(page.getByRole('heading')).toHaveText('第2题');
   await replace([answer(7), answer(8)], 'second');
   await expect(page.getByRole('heading')).toHaveText('第8题');
+});
+
+test('悬浮窗调节阅读选项时不翻题，仅正文仍可翻题，重新打开保留偏好', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 320 });
+  const { calls } = await openOverlay(page, 'win32');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('阅读设置').click();
+  await page.getByRole('slider', { name: '正文字号' }).press('ArrowLeft');
+  await page.getByRole('slider', { name: '窗口不透明度' }).press('ArrowLeft');
+  await expect.poll(calls).toContain(0.95);
+  await page.getByLabel('仅显示正文').check();
+  await button('完成').click();
+  await expect(page.getByRole('heading')).toHaveCount(0);
+  await expect(page.getByText('回答2。')).toHaveCSS('font-size', '15px');
+  await page.keyboard.press('ArrowLeft');
+  await expect(button('上一题')).toBeDisabled();
+  await page.reload();
+  await expect(page.getByText('回答2。')).toHaveCSS('font-size', '15px');
+  await expect.poll(calls).toContain(0.95);
+  await button('阅读设置').click();
+  await button('恢复默认').click();
+  await button('完成').click();
+  await expect(page.getByRole('heading')).toHaveText('第2题');
+  await expect(page.getByText('回答2。')).toHaveCSS('font-size', '16px');
+  await expect.poll(calls).toContain(1);
+});
+
+test('Linux 不发透明度指令，快速暂停仅在采集期间可用且等状态确认', async ({ page }) => {
+  const { calls, capture } = await openOverlay(page, 'linux');
+  await page.getByRole('button', { name: '阅读设置' }).click();
+  await expect(page.getByRole('slider', { name: '窗口不透明度' })).toBeDisabled();
+  await expect(page.getByText(/仅 Windows 和 macOS/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  const pause = page.getByRole('button', { name: '暂停采集' });
+  await expect(pause).toHaveCount(0);
+  await capture(true);
+  await pause.click();
+  expect(await calls()).toEqual(['pause']);
+  await expect(page.getByText('麦克风 · 采集中')).toBeVisible();
+  await capture(false);
+  await expect(pause).toHaveCount(0);
 });

@@ -21,6 +21,7 @@ export class Engine {
   private saveTimer?: ReturnType<typeof setTimeout>;
   private publishTimer?: ReturnType<typeof setTimeout>;
   private transitioning?: Promise<void>;
+  private metadataEdit?: Promise<InterviewSession>;
   private answerSequence = 0;
   private manualPending = false;
   private cutting?: AudioSource;
@@ -41,6 +42,12 @@ export class Engine {
   emit() { this.state.revision++; this.publish({ ...this.state }); }
   notify(message: string) { this.state.notice = message; this.emit(); }
 
+  async setAutoAnswer(enabled: boolean) {
+    await this.store.setAutoAnswer(enabled);
+    this.state.settings = { ...this.store.settings };
+    if (!enabled) this.clearAutomaticQueue();
+    this.emit();
+  }
   async saveSettings(input: SettingsInput) {
     const oldEndpoint = modelEndpoint(this.state.settings.baseUrl);
     // 避免两路音频因切换服务或重连而流向不同提供商。
@@ -51,11 +58,11 @@ export class Engine {
     try { await this.store.saveSettings(input); }
     finally { if (switching) this.switchingASR = false; }
     this.state.settings = { ...this.store.settings };
-    if (oldEndpoint !== modelEndpoint(input.baseUrl) || !input.autoAnswer || !this.store.keys.llm) {
+    if (oldEndpoint !== modelEndpoint(input.baseUrl) || !this.store.keys.llm) {
       this.detectors[this.preferred].cancelWait();
       this.state.queue = [];
       this.state.queuePaused = false;
-    }
+    } else if (!input.autoAnswer) this.clearAutomaticQueue();
     this.emit();
     return this.state;
   }
@@ -67,6 +74,8 @@ export class Engine {
   async persist() {
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
+    // 存盘前等标题与收藏落定，再读取最新转写，避免用旧元数据覆盖刚完成的修改。
+    if (this.metadataEdit) await this.metadataEdit.catch(() => {});
     if (this.state.session) {
       await this.store.saveSession(this.state.session);
       this.state.history = await this.store.listSessions();
@@ -75,7 +84,7 @@ export class Engine {
   }
   private async transition(action: () => Promise<void>) {
     if (this.transitioning) throw new Error('正在切换会话，请稍候');
-    this.transitioning = Promise.resolve().then(action);
+    this.transitioning = Promise.resolve(this.metadataEdit).catch(() => {}).then(action);
     try { await this.transitioning; } finally { this.transitioning = undefined; this.pump(); }
   }
   async newSession() {
@@ -126,6 +135,38 @@ export class Engine {
       this.state.history = await this.store.listSessions(); this.emit();
     });
   }
+  async reviewAnswers(id: string) {
+    const { answers, favoriteIds } = this.state.session?.id === id ? this.state.session : await this.store.getSession(id);
+    return { answers, favoriteIds };
+  }
+  private async editMetadata(id: string, edit: (session: InterviewSession) => Partial<Pick<InterviewSession, 'title' | 'favoriteIds'>>) {
+    if (this.transitioning || this.metadataEdit) throw new Error('正在更新会话，请稍后重试');
+    this.metadataEdit = (async () => {
+      const session = this.state.session?.id === id ? this.state.session : await this.store.getSession(id);
+      const changes = edit(session);
+      await this.store.saveSession({ ...session, ...changes });
+      // 保持会话对象身份和新到达的转写、流式片段，旧问题的收藏单独增量同步。
+      Object.assign(session, changes);
+      this.state.history = await this.store.listSessions();
+      this.emit();
+      return session;
+    })();
+    try { return await this.metadataEdit; }
+    finally { this.metadataEdit = undefined; }
+  }
+  async renameSession(id: string, title: string) {
+    await this.editMetadata(id, () => ({ title }));
+  }
+  async favoriteAnswer(id: string, answerId: string, favorite: boolean) {
+    const updated = await this.editMetadata(id, session => {
+      if (!session.answers.some(a => a.id === answerId)) throw new Error('这道题已不在会话中，请刷新后重试');
+      const ids = new Set(session.favoriteIds);
+      if (favorite) ids.add(answerId);
+      else ids.delete(answerId);
+      return { favoriteIds: [...ids] };
+    });
+    return updated.favoriteIds ?? [];
+  }
   async demo() {
     await this.transition(async () => {
       await this.finish();
@@ -149,7 +190,7 @@ export class Engine {
       this.active();
       if (this.switchingASR) throw new Error('正在切换转写服务，请稍候');
       if (this.state.captureMode && mode !== this.state.captureMode) throw new Error('切换模式前请先暂停采集');
-      if (this.pausedMode !== mode) { this.state.queue = []; this.state.queuePaused = false; }
+      if (this.pausedMode !== mode) this.clearAutomaticQueue();
       this.pausedMode = mode;
     }
     if (!mode) this.detectors[this.preferred].cancelWait();
@@ -244,13 +285,20 @@ export class Engine {
     return !this.transitioning && this.state.settings.autoAnswer && !!this.state.captureMode &&
       this.state.asr[this.preferred] === 'listening';
   }
+  private clearAutomaticQueue() {
+    this.detectors[this.preferred].cancelWait();
+    this.state.queue = this.state.queue.filter(item => item.manual);
+    if (!this.state.queue.length) this.state.queuePaused = false;
+  }
   private pump() {
     const session = this.state.session;
-    if (this.generation || this.manualPending || this.state.queuePaused || !this.canAuto() || !session || session.endedAt || !this.store.keys.llm) return;
-    const [item, ...rest] = this.state.queue;
+    if (this.generation || this.manualPending || this.state.queuePaused || this.transitioning || !session || session.endedAt || !this.store.keys.llm) return;
+    // 采集暂停或提问通道掉线只冻结自动题，已明确提交的文字和选段仍按顺序回答。
+    const auto = this.canAuto();
+    const item = this.state.queue.find(q => q.manual || auto);
     if (!item) return;
-    this.state.queue = rest;
-    this.launch(session, { question: item.question }, item);
+    this.state.queue = this.state.queue.filter(q => q.id !== item.id);
+    this.launch(session, { question: item.question, transcriptIds: item.transcriptIds }, item, item.pressedAt);
   }
   resumeQueue() {
     this.state.queuePaused = false;
@@ -262,7 +310,7 @@ export class Engine {
     if (!this.state.queue.length) this.state.queuePaused = false;
     this.emit();
   }
-  async cutQuestion(sessionId: string, source: AudioSource) {
+  async cutQuestion(sessionId: string, source: AudioSource, enqueue = false) {
     const pressed = Date.now();
     this.active(sessionId);
     if (!this.store.keys.llm) throw new Error('请先在设置中填写模型 API 密钥');
@@ -288,13 +336,15 @@ export class Engine {
     }
     const question = this.detectors[source].cut();
     if (!question) throw new Error('还没有确认的转写，请稍候或手动输入');
-    this.state.queue = this.state.queue.filter(item => item.question !== question);
+    this.state.queue = this.state.queue.filter(item => item.manual || item.question !== question);
     if (!this.state.queue.length) this.state.queuePaused = false;
-    await this.answer({ question, sessionId }, this.lastTranscript[source], pressed);
+    await this.answer({ question, sessionId, enqueue }, this.lastTranscript[source], pressed);
   }
   async answer(request: AnswerRequest, timing?: Pick<PendingQuestion, 'speechEnd' | 'confirmedAt' | 'transcriptId'>, pressed = Date.now()) {
     const session = this.active(request.sessionId);
     if (!this.store.keys.llm) throw new Error('请先在设置中填写模型 API 密钥');
+    const busy = !!this.generation || this.manualPending;
+    if (request.image && (busy || request.enqueue)) throw new Error('截图不能排队，请在回答结束后点击发送');
     if (request.transcriptIds) {
       const ids = new Set(request.transcriptIds);
       const parts = session.transcripts.filter(t => ids.has(t.id));
@@ -308,9 +358,20 @@ export class Engine {
       // 手动选中待答题的末段后，由本次请求接管，避免稍后自动重复发送。
       this.state.queue = this.state.queue.filter(item => !item.transcriptId || !ids.has(item.transcriptId));
       if (!this.state.queue.length) this.state.queuePaused = false;
-      request = { ...request, question };
+      request = { ...request, question, transcriptIds: parts.map(t => t.id) };
     }
     const at = Date.now();
+    // 以主进程收到请求时的真实状态为准，避免点击后刚好开始的自动回答被中断。
+    if (request.enqueue && busy) {
+      const item: PendingQuestion = {
+        id: randomUUID(), manual: true, pressedAt: pressed, at, ...timing,
+        question: request.question, transcriptIds: request.transcriptIds,
+        contextEnd: timing?.transcriptId ?? request.transcriptIds?.at(-1) ?? session.transcripts.at(-1)?.id ?? null,
+      };
+      this.state.queue = [...this.state.queue, item];
+      this.emit();
+      return;
+    }
     const sequence = ++this.answerSequence;
     this.manualPending = true;
     this.generation?.abort();
@@ -320,21 +381,26 @@ export class Engine {
     if (this.state.session !== session || session.endedAt || this.transitioning) return;
     this.launch(session, request, { at, ...timing }, pressed);
   }
-  private launch(session: InterviewSession, request: AnswerRequest, timing: Pick<PendingQuestion, 'at' | 'speechEnd' | 'confirmedAt' | 'transcriptId'>, pressed?: number) {
+  private launch(session: InterviewSession, request: AnswerRequest, timing: Pick<PendingQuestion, 'at' | 'speechEnd' | 'confirmedAt' | 'transcriptId' | 'contextEnd'>, pressed?: number) {
     const controller = this.generation = new AbortController();
     const start = Date.now();
     const metrics: NonNullable<Answer['metrics']> = { queueMs: Math.max(0, start - timing.at) };
     if (timing.speechEnd !== undefined && timing.confirmedAt !== undefined) metrics.asrMs = Math.max(0, timing.confirmedAt - timing.speechEnd);
     const answer: Answer = { id: randomUUID(), question: request.question || '分析截图中的问题', text: '', at: start,
+      transcriptIds: request.transcriptIds ?? (timing.transcriptId ? [timing.transcriptId] : undefined),
       status: 'streaming', hasImage: !!request.image, metrics };
     session.answers.push(answer);
-    if (session.answers.length > ANSWER_LIMIT) session.answers.shift();
+    if (session.answers.length > ANSWER_LIMIT) {
+      const removed = session.answers.shift();
+      if (removed && session.favoriteIds?.includes(removed.id)) session.favoriteIds = session.favoriteIds.filter(id => id !== removed.id);
+    }
     if (session.title === '新的面试练习') session.title = answer.question.slice(0, 36);
     this.emit(); this.scheduleSave();
     this.generationTask = (async () => {
       try {
         // 延后回答的问题只看截至该题的对话，避免下一题的提示改变上一题的语义。
-        const end = timing.transcriptId ? session.transcripts.findIndex(t => t.id === timing.transcriptId) + 1 : undefined;
+        const lastId = timing.contextEnd === undefined ? timing.transcriptId : timing.contextEnd;
+        const end = lastId === undefined ? undefined : session.transcripts.findIndex(t => t.id === lastId) + 1;
         const context = end === undefined ? session : { ...session, transcripts: session.transcripts.slice(Math.max(0, end - 35), end) };
         await this.generate({ ...this.state.settings }, this.store.keys.llm, context, request, controller.signal, chunk => {
           if (controller.signal.aborted || !chunk) return;

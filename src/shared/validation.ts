@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { shortcutChoices } from './shortcuts';
 
 // 模型密钥跟随完整服务路径。URL 统一主机名、默认端口，末尾斜杠与请求拼接规则一致。
 export function modelEndpoint(value: string): string {
@@ -12,7 +13,11 @@ export const endpointSchema = z.string().trim().url().max(2000).refine(value => 
   return !url.username && !url.password && !url.href.includes('?') && !url.href.includes('#') &&
     (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
 }, '服务地址须使用 HTTPS；本机服务可使用 HTTP，地址中不能包含账号、参数或片段');
+const accelerator = z.string().refine(key => shortcutChoices.includes(key), '不支持此快捷键');
 export const settingsSchema = z.object({
+  shortcuts: z.object({
+    answer: accelerator, toggle: accelerator, previous: accelerator, next: accelerator, latest: accelerator,
+  }).refine(keys => new Set(Object.values(keys)).size === 5, '快捷键不能重复，请选择不同的组合。').optional(),
   baseUrl: endpointSchema, model: z.string().trim().min(1).max(120),
   asrProvider: z.enum(['aliyun', 'deepgram']),
   asrAppKey: z.string().trim().max(256).optional(),
@@ -25,6 +30,7 @@ export const sourceSchema = z.enum(['system', 'mic']);
 export const idSchema = z.string().uuid();
 export const answerSchema = z.object({
   question: z.string().trim().max(8000),
+  enqueue: z.boolean().optional(),
   sessionId: idSchema.optional(),
   transcriptIds: z.array(idSchema).min(1).max(100).optional(),
   image: z.string().max(8_000_000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/).optional(),

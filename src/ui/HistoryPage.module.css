@@ -1,0 +1,38 @@
+.heading { font-size: 22px; margin-bottom: 8px; }
+.filters, .row, .rename, .actions, .question { display: flex; align-items: center; gap: 10px; }
+.filters { margin-bottom: 24px; }
+.filters input, .rename input, .review input { padding: 9px 12px; font-size: 13px; min-height: 40px; }
+.filters input[type=date] { width: auto; color-scheme: dark; }
+.search { flex: 1; min-width: 0; position: relative; }
+.search input { padding-left: 36px; }
+.search svg { position: absolute; left: 12px; top: 12px; color: var(--muted); }
+.filters button[aria-pressed=true], .question button[aria-pressed=true], .open span { color: var(--accent); }
+.entry { border-top: 1px solid var(--line); padding: 10px 0; }
+.open, .rename { flex: 1; min-width: 0; justify-content: space-between; padding: 12px; text-align: left; }
+.open:hover { background: var(--panel); }
+.open > div { min-width: 0; }
+.open h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.open p { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.open svg { color: var(--dim); }
+.actions { gap: 3px; }
+.actions button { font-size: 13px; }
+.actions button[aria-expanded=true] svg, .question button[aria-expanded=true] svg { transform: rotate(180deg); }
+.review { background: var(--panel); border-radius: var(--r); padding: 14px 18px; margin-block: 6px; }
+.review input { margin-bottom: 10px; }
+.review > p, .body > p { color: var(--muted); padding-block: 10px; }
+.question { border-top: 1px solid var(--line); }
+.question button:first-child {
+  flex: 1; min-width: 0; padding: 12px 4px; justify-content: flex-start; text-align: left;
+  overflow-wrap: anywhere; line-height: 1.6; white-space: pre-line;
+}
+.question button:first-child svg { color: var(--muted); }
+.body { padding: 0 28px 12px; max-height: 44vh; overflow: auto; }
+@media (max-width: 760px) {
+  .filters, .row { flex-wrap: wrap; }
+  .search, .open { flex-basis: 100%; }
+  .open, .rename { padding: 8px 0; }
+  .actions { width: 100%; justify-content: flex-end; }
+  .actions button[aria-expanded] { margin-right: auto; }
+  .review { padding: 10px; }
+  .body { padding-inline: 4px; }
+}

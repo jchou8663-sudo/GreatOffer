@@ -128,6 +128,21 @@ describe('转写服务凭据', () => {
     expect(reopened.keys).toMatchObject({ asr: '', asrAppKey: '' });
   });
 
+  it('切换自动回答只改开关，系统凭据库暂时不可用时保留原密文', async () => {
+    const store = await open();
+    await store.saveSettings({ ...aliyun, llmApiKey: 'model-key', resume: '工作经历' });
+    const before = JSON.parse(await readFile(file(), 'utf8'));
+    const locked = await open(false);
+    await locked.setAutoAnswer(true);
+    expect(locked.keys.llm).toBe('');
+    expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual({
+      ...before, settings: { ...before.settings, autoAnswer: true },
+    });
+    const reopened = await open();
+    expect(reopened.keys).toEqual(store.keys);
+    expect(reopened.settings).toEqual({ ...store.settings, autoAnswer: true });
+  });
+
   it.each([true, false])('切换服务时清除原凭据，不跨服务复用，系统凭据可用=%s', async encrypted => {
     const store = await open(encrypted);
     await store.saveSettings(aliyun);

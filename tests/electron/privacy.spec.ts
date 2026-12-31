@@ -82,6 +82,7 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
         thumbnail: nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 }),
       }];
     });
+    const menu = page.getByRole('button', { name: '打开导航' });
     const settings = page.getByRole('button', { name: /服务与设置/ });
     const workspace = page.getByRole('button', { name: '练习工作台', exact: true });
     const address = page.getByLabel('API 服务地址');
@@ -111,7 +112,7 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
       expect(after.session).toEqual(before.session);
       expect(after.history).toEqual(before.history);
       await start.click();
-      await expect(page.getByRole('button', { name: '结束会话' })).toBeVisible();
+      await expect(page.getByRole('button', { name: '结束并保存' })).toBeVisible();
       await expect(question).toHaveValue('');
       await expect(attachment).toHaveCount(0);
       expect((await snapshot()).session?.id).not.toBe(before.session?.id);
@@ -129,12 +130,14 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
     await expect.poll(async () => (await snapshot()).session?.answers[0]?.status).toBe('complete');
     expect(a.headers).toEqual(['Bearer test-a']);
     const currentId = (await snapshot()).session!.id;
+    await menu.click();
     await page.locator('aside').getByRole('button', { name: /会话甲的测试问题/ }).click();
     await expect(screenshot).toBeEnabled();
     const active = (await snapshot()).session!;
     expect(active.id).toBe(currentId);
     expect(active.endedAt).toBeUndefined();
 
+    await menu.click();
     await settings.click();
     await address.fill(urlB);
     await expect(page.getByText(/留空保存将清除旧密钥/)).toBeVisible();
@@ -150,10 +153,12 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
 
     await workspace.click();
     await draft();
+    await menu.click();
     await page.getByRole('button', { name: '查看功能演示' }).click();
     await expect.poll(async () => (await snapshot()).session?.demo).toBe(true);
     await checkReadOnlyThenStart();
     await draft();
+    await menu.click();
     await page.locator('aside').getByRole('button', { name: /历史隐私测试/ }).click();
     await expect.poll(async () => (await snapshot()).session?.id).toBe(history.id);
     await checkReadOnlyThenStart();
@@ -167,6 +172,7 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
         return localFetch(origin + url.pathname, init);
       };
     }, new URL(urlA).origin);
+    await menu.click();
     await settings.click();
     await page.getByRole('button', { name: /glm-5\.2/ }).click();
     await expect(page.getByText(/留空保存将清除旧密钥/)).toBeVisible();

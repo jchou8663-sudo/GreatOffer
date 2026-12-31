@@ -12,8 +12,9 @@ test('preview has honest empty states and a functional demonstration', async ({ 
   await expect(page.getByRole('heading', { name: '如何保证订单接口的幂等性？' })).toBeVisible();
   await expect(page.getByLabel('回答关键词')).toHaveText('幂等键 · 唯一索引 · 缓存');
   await expect(page.getByText('我会让数据库保证同一笔订单只创建一次，再用缓存减少重复查询。')).toBeVisible();
-  await expect(page.getByText('我 · 麦克风', { exact: true })).toBeVisible();
+  await expect(page.getByText('我', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/workspace-demo.png', fullPage: true });
+  await page.getByRole('button', { name: '打开导航' }).click();
   await page.getByRole('button', { name: '会话记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '演示 · 项目经验与技术追问' })).toBeVisible();
   expect(errors).toEqual([]);
@@ -132,6 +133,7 @@ test('375 px layout stays within the viewport across pages', async ({ page }) =>
   await page.goto('/');
   await page.getByRole('button', { name: '先看看演示' }).click();
   await page.screenshot({ path: 'test-results/mobile-demo.png', fullPage: true });
+  await page.getByRole('button', { name: '打开导航' }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await page.getByRole('button', { name: /服务与设置/ }).click();
   await expect(page.getByRole('heading', { name: '连接你的 AI 服务' })).toBeVisible();

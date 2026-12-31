@@ -7,7 +7,7 @@ export interface SecretCodec { available(): boolean; encrypt(text: string): stri
 
 function summary(session: InterviewSession): SessionSummary {
   const { id, title, startedAt, endedAt, demo } = session;
-  return { id, title, startedAt, endedAt, demo, answerCount: session.answers.length };
+  return { id, title, startedAt, endedAt, demo, answerCount: session.answers.length, favoriteCount: session.favoriteIds?.length };
 }
 
 export class Store {
@@ -70,6 +70,20 @@ export class Store {
     this.settings.llmKeySet = !!this.keys.llm;
     this.settings.asrKeySet = !!this.keys.asr && (this.settings.asrProvider === 'deepgram' || !!this.keys.asrAppKey);
   }
+  async setAutoAnswer(enabled: boolean) {
+    // 只修改当前文件中的开关。系统凭据库暂时不可用时，也不能用空密钥覆盖原密文。
+    await this.enqueue(async () => {
+      let data;
+      try { data = JSON.parse(await readFile(path.join(this.directory, 'settings.json'), 'utf8')); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        data = { schemaVersion: 3, settings: settingsSchema.parse(this.settings), secrets: {} };
+      }
+      data.settings = { ...data.settings, autoAnswer: enabled };
+      await this.atomic('settings.json', JSON.stringify(data, null, 2));
+      this.settings = { ...this.settings, autoAnswer: enabled };
+    });
+  }
   async saveSettings(input: SettingsInput) {
     const { llmApiKey, asrApiKey, asrAppKey, ...plain } = settingsSchema.parse(input);
     const invalid = await this.enqueue(async () => {
@@ -127,6 +141,10 @@ export class Store {
         !Array.isArray(data.transcripts) || !data.transcripts.every(t => typeof t?.text === 'string') ||
         !Array.isArray(data.answers) || !data.answers.every(a => typeof a?.text === 'string' && typeof a.question === 'string')) {
       throw new Error('会话文件格式不正确');
+    }
+    if (data.favoriteIds !== undefined) {
+      const ids = new Set(Array.isArray(data.favoriteIds) ? data.favoriteIds : []);
+      data.favoriteIds = data.answers.filter(a => ids.has(a.id)).map(a => a.id);
     }
     return data;
   }
