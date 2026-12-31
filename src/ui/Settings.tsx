@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Check, FileUp, KeyRound, LockKeyhole, Save, Server, Volume2 } from 'lucide-react';
 import { api } from '../api';
 import { modelEndpoint, settingsSchema } from '../shared/validation';
-import { DEFAULT_SETTINGS, type SettingsInput, type Snapshot } from '../shared/types';
+import { DEFAULT_SETTINGS, ZHIPU, type SettingsInput, type Snapshot } from '../shared/types';
 import styles from './App.module.css';
 
 export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: Snapshot; contextOnly: boolean; onError: (error: unknown) => void; onSaved: () => void }) {
@@ -17,6 +17,7 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
   const update = <K extends keyof SettingsInput>(key: K, value: SettingsInput[K]) => { setForm(f => ({ ...f, [key]: value })); setSaved(false); };
   const changedService = modelEndpoint(form.baseUrl) !== modelEndpoint(state.settings.baseUrl);
   const hasCurrentKey = state.settings.llmKeySet && !changedService;
+  const isZhipu = modelEndpoint(form.baseUrl) === ZHIPU.baseUrl;
   function changeService(value: string) {
     // 用户输入了新密钥之后再改地址时，也不能将输入框里的密钥带到其他服务。
     if (modelEndpoint(value) !== modelEndpoint(form.baseUrl)) {
@@ -24,6 +25,11 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
       setClearLlm(false);
     }
     update('baseUrl', value);
+  }
+  function selectZhipu(model: string) {
+    changeService(ZHIPU.baseUrl);
+    update('model', model);
+    setErrors(({ baseUrl, model, ...rest }) => rest);
   }
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -54,9 +60,15 @@ export function SettingsPage({ state, contextOnly, onError, onSaved }: { state: 
       <section className={styles.formSection}><h2>目标岗位</h2><p>补充岗位要求、面试方向和希望重点练习的内容。</p><label htmlFor="job">岗位描述与练习目标</label><textarea id="job" value={form.jobDescription} onChange={e => update('jobDescription', e.target.value)} maxLength={10000} rows={6} placeholder="岗位职责、技术栈、级别，以及你想重点准备的方向…" /></section>
       <p className={styles.smallNote}>内容保存在本机；生成回答时会发送给你配置的模型服务。导入后请检查文本并点击保存。</p>
     </> : <>
-      <section className={styles.formSection}><div className={styles.sectionHeading}><div><h2><Server size={18} />回答模型</h2><p>支持 Chat Completions 流式接口，包括兼容服务与本机网关。</p></div><span className={hasCurrentKey ? styles.statusReady : styles.statusNeutral}>{hasCurrentKey ? '密钥已配置' : '待配置'}</span></div>
-        <div className={styles.formGrid}><div><label htmlFor="base-url">API 服务地址</label><input id="base-url" type="url" required value={form.baseUrl} onChange={e => changeService(e.target.value)} placeholder="https://api.openai.com/v1" />{errors.baseUrl && <p className={styles.fieldError}>{errors.baseUrl}</p>}<small>填写基础地址，通常以 /v1 结尾。</small></div>
-          <div><label htmlFor="model">模型名称</label><input id="model" required maxLength={120} value={form.model} onChange={e => update('model', e.target.value)} placeholder="gpt-4.1-mini" />{errors.model && <p className={styles.fieldError}>{errors.model}</p>}<small>截图提问需要所选模型支持图片输入。</small></div></div>
+      <section className={styles.formSection}><div className={styles.sectionHeading}><div><h2><Server size={18} />回答模型</h2><p>选择智谱预设，或填写兼容 OpenAI 的服务地址和模型名称。</p></div><span className={hasCurrentKey ? styles.statusReady : styles.statusNeutral}>{hasCurrentKey ? '密钥已配置' : '待配置'}</span></div>
+        <div className={styles.modelPresets} role="group" aria-label="智谱预设">
+          {[ZHIPU.model, ZHIPU.lightModel].map(model => <button key={model} type="button" className={styles.secondary}
+            aria-pressed={isZhipu && form.model === model} onClick={() => selectZhipu(model)}>
+            {model} · {model === ZHIPU.model ? '默认' : '轻量'}
+          </button>)}
+        </div>
+        <div className={styles.formGrid}><div><label htmlFor="base-url">API 服务地址</label><input id="base-url" type="url" required value={form.baseUrl} onChange={e => changeService(e.target.value)} placeholder={ZHIPU.baseUrl} />{errors.baseUrl && <p className={styles.fieldError}>{errors.baseUrl}</p>}<small>{isZhipu ? '智谱 Anthropic Messages · 自动追加 /v1/messages' : 'Chat Completions · 自动追加 /chat/completions'}</small></div>
+          <div><label htmlFor="model">模型名称</label><input id="model" required maxLength={120} value={form.model} onChange={e => update('model', e.target.value)} placeholder={ZHIPU.model} />{errors.model && <p className={styles.fieldError}>{errors.model}</p>}<small>截图提问需要所选模型支持图片输入。</small></div></div>
         {changedService && state.settings.llmKeySet && <p className={styles.fieldError} role="status">服务地址已变更。请填写新服务的密钥，留空保存将清除旧密钥。</p>}
         <label htmlFor="llm-key">API 密钥</label><div className={styles.keyInput}><KeyRound size={16} /><input id="llm-key" type="password" autoComplete="new-password" value={llmKey} maxLength={4096} onChange={e => { setLlmKey(e.target.value); setClearLlm(false); setSaved(false); }} placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : '输入模型服务的 API Key'} /></div>
         {hasCurrentKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm} onChange={e => { setClearLlm(e.target.checked); setSaved(false); }} />保存时移除现有模型密钥</label>}

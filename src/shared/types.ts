@@ -85,8 +85,13 @@ export interface DesktopAPI {
   enableShortcut(enabled: boolean): Promise<void>;
   onAnswerShortcut(callback: () => void): () => void;
 }
+// 工作台每次只调用一个回答模型。Sonnet 和 Opus 共用默认值，Haiku 对应轻量选项。
+export const ZHIPU = {
+  baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+  model: 'glm-5.2', lightModel: 'glm-5.1-air', timeoutMs: 3_000_000,
+} as const;
 export const DEFAULT_SETTINGS: Settings = {
-  baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini',
+  baseUrl: ZHIPU.baseUrl, model: ZHIPU.model,
   asrModel: 'nova-3', asrLanguage: 'zh-CN', answerLanguage: 'zh',
   autoAnswer: false, resume: '', jobDescription: '', llmKeySet: false, asrKeySet: false,
 };

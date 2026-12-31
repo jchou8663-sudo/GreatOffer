@@ -13,6 +13,11 @@ function provider() {
     headers.push(request.headers.authorization);
     request.resume();
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (request.url === '/api/anthropic/v1/messages') {
+      response.write('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"智谱模拟回答"}}\n\n');
+      response.end('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n');
+      return;
+    }
     response.end('data: {"choices":[{"delta":{"content":"模拟回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
   });
   return {
@@ -152,6 +157,33 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
     await page.locator('aside').getByRole('button', { name: /历史隐私测试/ }).click();
     await expect.poll(async () => (await snapshot()).session?.id).toBe(history.id);
     await checkReadOnlyThenStart();
+
+    // 在测试进程中将智谱请求限定到本地模拟服务，杜绝测试密钥外发。
+    await app.evaluate((_, origin) => {
+      const localFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== 'https://open.bigmodel.cn') throw new Error('意外的模型地址');
+        return localFetch(origin + url.pathname, init);
+      };
+    }, new URL(urlA).origin);
+    await settings.click();
+    await page.getByRole('button', { name: /glm-5\.2/ }).click();
+    await expect(page.getByText(/留空保存将清除旧密钥/)).toBeVisible();
+    await save();
+    expect((await snapshot()).settings).toMatchObject({
+      baseUrl: 'https://open.bigmodel.cn/api/anthropic', model: 'glm-5.2', llmKeySet: false,
+    });
+    await expect(page.evaluate(() => window.desktop!.probe('llm'))).rejects.toThrow(/密钥/);
+    await key.fill('test-zhipu');
+    await save();
+    await workspace.click();
+    await question.fill('智谱协议测试');
+    await page.getByRole('button', { name: /生成回答/ }).click();
+    await expect.poll(async () => (await snapshot()).session?.answers.at(-1)?.status).toBe('complete');
+    await expect(page.getByText('智谱模拟回答', { exact: true })).toBeVisible();
+    expect(a.headers).toEqual(['Bearer test-a', 'Bearer test-zhipu']);
+    expect(b.headers).toEqual(['Bearer test-b']);
   } finally {
     await application?.close().catch(() => {});
     await Promise.all([a.close(), b.close()]);

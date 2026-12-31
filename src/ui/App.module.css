@@ -190,6 +190,8 @@
 .formSection input, .formSection select, .formSection textarea { font-size: 12px; }
 .formSection small { color: var(--dim); display: block; margin-top: 8px; line-height: 1.7; font-size: 11px; }
 .formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.modelPresets { display: flex; gap: 8px; flex-wrap: wrap; }
+.modelPresets button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .keyInput { display: flex; align-items: center; border: 1px solid var(--line); border-radius: var(--r); padding-left: 13px; color: var(--dim); }
 .keyInput input { border: 0; background: transparent; }
 .formSection .checkLabel { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 12px 0 0; cursor: pointer; font-size: 12px; }

@@ -136,7 +136,8 @@ describe('模型流结束状态与后续上下文', () => {
     const event = { choices: [{ delta: { content }, finish_reason: reason }] };
     const body = 'data: ' + JSON.stringify(event) + '\n\n' + (done ? 'data: [DONE]\n\n' : '');
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body));
-    return streamAnswer(DEFAULT_SETTINGS, 'test-key', session(), { question: '解释一下' }, new AbortController().signal, chunk => chunks.push(chunk));
+    const chat = { ...DEFAULT_SETTINGS, baseUrl: 'https://model.example/v1' };
+    return streamAnswer(chat, 'test-key', session(), { question: '解释一下' }, new AbortController().signal, chunk => chunks.push(chunk));
   }
 
   it('长度上限保留末帧，不能被 [DONE] 改成已完成', async () => {

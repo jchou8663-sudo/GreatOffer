@@ -54,11 +54,12 @@ describe('streaming answer protocol', () => {
     expect(requestBody.messages.at(-1).content).toBe('如何实现幂等性？'); expect(requestBody.stream).toBe(true);
   });
   it('reports a truncated stream and never marks an empty response complete', async () => {
+    const chat = { ...DEFAULT_SETTINGS, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' };
     const encode = (text: string) => new TextEncoder().encode(text);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(readable([encode('data: {"choices":[{"delta":{"content":"部分"}}]}\n\n')])));
-    await expect(streamAnswer(DEFAULT_SETTINGS, 'key', session(), { question: 'test' }, new AbortController().signal, () => {})).rejects.toThrow('意外中断');
+    await expect(streamAnswer(chat, 'key', session(), { question: 'test' }, new AbortController().signal, () => {})).rejects.toThrow('意外中断');
     vi.mocked(fetch).mockResolvedValueOnce(new Response(readable([encode('data: [DONE]\n\n')])));
-    await expect(streamAnswer(DEFAULT_SETTINGS, 'key', session(), { question: 'test' }, new AbortController().signal, () => {})).rejects.toThrow('空回答');
+    await expect(streamAnswer(chat, 'key', session(), { question: 'test' }, new AbortController().signal, () => {})).rejects.toThrow('空回答');
   });
   it('does not expose provider error bodies or credential-bearing redirects', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('secret echoed by service', { status: 401 }));
