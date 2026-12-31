@@ -99,6 +99,43 @@ it('系统声与麦克风各自确认任务，乱序或重复的结果不会串�
   expect(engine.state.asr.mic).toBe('listening');
 });
 
+it('续说的临时转写阻止半题发出，等到修订后的定稿仅自动提问一次', async () => {
+  const { engine, tasks, questions, session } = await setup();
+  await engine.startAudio('system');
+  const system = tasks[0];
+  emit(system, 'SentenceEnd', { index: 1, result: '如何查看。' });
+  emit(system, 'TranscriptionResultChanged', { index: 2, result: '错误的临时文字' });
+  await vi.waitFor(() => expect(engine.state.interim.system).toBe('错误的临时文字'));
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(questions).toEqual([]);
+  emit(system, 'SentenceEnd', { index: 2, result: 'ROS 节点是否存活' });
+  await vi.waitFor(() => expect(questions).toEqual(['如何查看ROS 节点是否存活']));
+  expect(session.transcripts.map(t => t.text)).toEqual(['如何查看。', 'ROS 节点是否存活']);
+  await expect(engine.cutQuestion(session.id, 'system')).rejects.toThrow('还没有');
+});
+
+it('超时只发一次，麦克风不影响系统声计时，选段和暂停会取消待定请求', async () => {
+  const { engine, tasks, questions, session } = await setup();
+  await engine.startAudio('system');
+  await engine.startAudio('mic');
+  const [system, mic] = tasks;
+  emit(system, 'SentenceEnd', { index: 1, result: '如何排查' });
+  emit(mic, 'TranscriptionResultChanged', { index: 1, result: '候选人正在说话' });
+  await vi.waitFor(() => expect(questions).toEqual(['如何排查']), { timeout: 2000 });
+  await expect(engine.cutQuestion(session.id, 'system')).rejects.toThrow('还没有');
+  emit(system, 'SentenceEnd', { index: 2, result: '如何定位' });
+  await vi.waitFor(() => expect(session.transcripts).toHaveLength(2));
+  await engine.answer({ sessionId: session.id, question: '', transcriptIds: [session.transcripts[1].id] });
+  emit(system, 'SentenceEnd', { index: 3, result: '如何验证' });
+  await vi.waitFor(() => expect(session.transcripts).toHaveLength(3));
+  engine.setCaptureMode(null);
+  await engine.stopAudio('system');
+  engine.setCaptureMode('dual');
+  await engine.startAudio('system');
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(questions).toEqual(['如何排查', '如何定位']);
+});
+
 it('手动断句使用修订结果，下一段 PCM 仅在新任务确认后按序发送一次', async () => {
   const { engine, tasks, session, questions, holdStart, holdStop } = await setup();
   await engine.startAudio('system');

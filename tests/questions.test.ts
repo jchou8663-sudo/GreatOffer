@@ -129,6 +129,104 @@ describe('面试提问识别', () => {
   });
 });
 
+describe('面试官停顿与续说', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['你们是怎么？', '配置 ROS2 的 QoS 的。', '你们是怎么配置 ROS2 的 QoS 的。'],
+    ['C++ 里的多态你是如何，', '理解的？', 'C++ 里的多态你是如何理解的？'],
+    ['感知建图咋', '做的', '感知建图咋做的'],
+    ['为啥用了', '旧框架', '为啥用了旧框架'],
+    ['多进程为什么', '比多线程更安全', '多进程为什么比多线程更安全'],
+    ['你们是用服务还是', '用话题？', '你们是用服务还是用话题？'],
+    ['你们当时', '选的哪套方案。', '你们当时选的哪套方案。'],
+  ])('“%s”即使停顿超过一秒也不单独触发', (first, rest, expected) => {
+    vi.useFakeTimers();
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    expect(d.push(first, true, 0, delayed)).toBeUndefined();
+    vi.advanceTimersByTime(1300);
+    expect(d.push(rest, true, 1300, delayed)).toBe(expected);
+    vi.advanceTimersByTime(1500);
+    expect(delayed).not.toHaveBeenCalled();
+  });
+
+  it('可能独立成题时仅等待一秒，重复句末信号不重置计时', () => {
+    vi.useFakeTimers();
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    expect(d.push('如何排查', true, 0, delayed)).toBeUndefined();
+    vi.advanceTimersByTime(600);
+    expect(d.push('', true, 600, delayed)).toBeUndefined();
+    expect(d.push('如何排查。', true, 600, delayed)).toBeUndefined();
+    vi.advanceTimersByTime(399);
+    expect(delayed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(delayed).toHaveBeenCalledExactlyOnceWith('如何排查');
+    expect(d.push('那线上呢？', true, 1100)).toBe('如何排查\n追问：那线上呢？');
+  });
+
+  it.each([
+    ['为啥', '当时没有采用现成方案'],
+    ['雷达和相机怎么做', '时间同步？'],
+    ['介绍一下你做过的', '代表性项目。'],
+    ['ROS2 用的什么', 'DDS，做过底层开发吗？'],
+  ])('“%s”收到续说迹象后等待定稿，合并后撤销超时派发', (first, rest) => {
+    vi.useFakeTimers();
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    expect(d.push(first, true, 0, delayed)).toBeUndefined();
+    vi.advanceTimersByTime(800);
+    d.cancelWait();
+    vi.advanceTimersByTime(800);
+    expect(d.push(rest, true, 1600, delayed)).toBe(first + rest);
+    vi.advanceTimersByTime(1100);
+    expect(delayed).not.toHaveBeenCalled();
+  });
+
+  it('已有原题时“为什么”直接作为追问，不等一秒', () => {
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    d.push('如何排序？', true, 0, delayed);
+    expect(d.push('为什么', true, 500, delayed)).toBe('如何排序？\n追问：为什么');
+  });
+
+  it('收到下一段定稿后等其端点，不把残句或语气词发出去', () => {
+    vi.useFakeTimers();
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    expect(d.push('介绍一下。', true, 0, delayed)).toBeUndefined();
+    expect(d.push('嗯。', true, 100, delayed)).toBeUndefined();
+    expect(d.push('你做过的', false, 700, delayed)).toBeUndefined();
+    vi.advanceTimersByTime(1700);
+    expect(delayed).not.toHaveBeenCalled();
+    expect(d.push('项目。', true, 1700)).toBe('介绍一下你做过的项目。');
+  });
+
+  it('手动接管、重置和过期均不遗留定时请求', () => {
+    vi.useFakeTimers();
+    const d = new QuestionDetector();
+    const delayed = vi.fn();
+    d.push('如何查看', true, 0, delayed);
+    expect(d.cut()).toBe('如何查看');
+    d.push('如何判断', true, 100, delayed);
+    d.reset();
+    d.push('你会如何？', true, 200, delayed);
+    vi.advanceTimersByTime(16000);
+    expect(d.push('如何复现？', true, 16200)).toBe('如何复现？');
+    expect(delayed).not.toHaveBeenCalled();
+  });
+
+  it('解释性自述跨停顿不触发，真正提问和带场景的完整句立即返回', () => {
+    const d = new QuestionDetector();
+    expect(d.push('我来解释一下。', true, 0)).toBeUndefined();
+    expect(d.push('我们为什么用 ROS2。', true, 500)).toBeUndefined();
+    expect(d.push('为啥你们用 ROS1 不用 ROS2', true, 900)).toBe('为啥你们用 ROS1 不用 ROS2');
+    expect(d.push('假设现场消息丢了，你准备怎么处理', true, 1000)).toBe('假设现场消息丢了，你准备怎么处理');
+    expect(d.push('效果如何？', true, 1200)).toBe('效果如何？');
+  });
+});
+
 const session = (): InterviewSession => ({ id: 'test', title: 'test', startedAt: 0, transcripts: [], answers: [] });
 describe('模型流结束状态与后续上下文', () => {
   afterEach(() => vi.restoreAllMocks());

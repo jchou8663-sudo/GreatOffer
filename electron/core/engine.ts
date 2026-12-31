@@ -52,6 +52,7 @@ export class Engine {
     finally { if (switching) this.switchingASR = false; }
     this.state.settings = { ...this.store.settings };
     if (oldEndpoint !== modelEndpoint(input.baseUrl) || !input.autoAnswer || !this.store.keys.llm) {
+      this.detectors[this.preferred].cancelWait();
       this.state.queue = [];
       this.state.queuePaused = false;
     }
@@ -87,6 +88,7 @@ export class Engine {
   }
   async endSession() { await this.transition(() => this.finish()); }
   private async finish() {
+    this.detectors[this.preferred].cancelWait();
     this.state.captureMode = this.pausedMode = null;
     this.state.queue = [];
     this.state.queuePaused = false;
@@ -150,6 +152,7 @@ export class Engine {
       if (this.pausedMode !== mode) { this.state.queue = []; this.state.queuePaused = false; }
       this.pausedMode = mode;
     }
+    if (!mode) this.detectors[this.preferred].cancelWait();
     this.state.captureMode = mode;
     this.emit();
   }
@@ -168,17 +171,23 @@ export class Engine {
       this.lastTranscript[source] = { transcriptId: id, confirmedAt: at, speechEnd: result.speechEnd };
       this.scheduleSave();
     }
-    const question = this.detectors[source].push(text, this.cutting !== source && result.speechFinal, at);
-    if (question && source === this.preferred && this.canAuto()) {
-      if (!this.store.keys.llm) this.state.notice = '请先配置回答模型密钥';
-      else {
-        this.detectors[source].cut();
-        const item = { id: randomUUID(), question, at, ...this.lastTranscript[source] };
-        this.state.queue = [...this.state.queue, item];
-        this.pump();
-      }
-    }
+    const detector = this.detectors[source];
+    if (!result.final && result.text.trim()) detector.cancelWait();
+    const auto = source === this.preferred && this.canAuto();
+    const question = detector.push(text, this.cutting !== source && result.speechFinal, at, auto ? delayed => {
+      if (this.state.session !== session || source !== this.preferred || !this.canAuto()) return;
+      this.enqueue(source, delayed);
+      this.emit();
+    } : undefined);
+    if (question && auto) this.enqueue(source, question);
     this.emit();
+  }
+  private enqueue(source: AudioSource, question: string) {
+    if (!this.store.keys.llm) { this.state.notice = '请先配置回答模型密钥'; return; }
+    this.detectors[source].cut();
+    const item = { id: randomUUID(), question, at: Date.now(), ...this.lastTranscript[source] };
+    this.state.queue = [...this.state.queue, item];
+    this.pump();
   }
   async startAudio(source: AudioSource) {
     this.active();
@@ -189,6 +198,7 @@ export class Engine {
       if (this.channels.get(source) === channel) this.receive(source, result);
     }, message => {
       if (this.channels.get(source) !== channel) return;
+      this.detectors[source].cancelWait();
       this.state.asr[source] = 'error'; this.state.interim[source] = '';
       this.state.audioErrors[source] = message; this.emit();
     }, this.asrEndpoint);
@@ -212,11 +222,13 @@ export class Engine {
   }
   sendAudio(source: AudioSource, data: ArrayBuffer) { this.channels.get(source)?.send(data); }
   pauseSource(source: AudioSource) {
+    this.detectors[source].cancelWait();
     this.state.asr[source] = 'idle';
     this.emit();
   }
   async stopAudio(source: AudioSource) {
     const channel = this.channels.get(source);
+    this.detectors[source].cancelWait();
     this.state.asr[source] = 'idle';
     // 先停止自动派发，仍接收服务端排空的最终片段。
     await channel?.stop();
