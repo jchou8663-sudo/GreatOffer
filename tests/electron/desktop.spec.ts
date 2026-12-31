@@ -5,6 +5,7 @@ import os from 'node:os';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { pdfFixture } from '../pdf-fixture';
+import { OVERLAY_SHORTCUTS } from '../../src/shared/types';
 
 test('desktop IPC, streaming answer, overlay, capture, export and restart', async () => {
   test.skip(process.platform === 'linux' && !process.env.DISPLAY, 'Linux 桌面测试需要 DISPLAY 或 xvfb-run');
@@ -102,6 +103,9 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     }
     expect(requests).toHaveLength(1);
     expect(requests[0].messages[1].content).toContain('我负责订单服务');
+    const registered = () => app.evaluate(({ globalShortcut }, keys) =>
+      keys.filter(key => globalShortcut.isRegistered(key)), Object.values(OVERLAY_SHORTCUTS));
+    expect(await registered()).toEqual([]);
     await overlay.screenshot({ path: 'test-results/desktop-overlay.png' });
     await overlay.getByRole('button', { name: '隐藏悬浮窗' }).click();
     await page.getByRole('button', { name: '截图提问', exact: true }).click();
@@ -113,6 +117,21 @@ test('desktop IPC, streaming answer, overlay, capture, export and restart', asyn
     await expect(page.getByText(closing, { exact: true })).toBeVisible();
     await expect(page.getByLabel('回答关键词')).toHaveCount(0);
     expect(requests[1].messages.at(-1).content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
+    expect(await registered()).toEqual([]);
+    await page.getByRole('button', { name: '悬浮窗', exact: true }).click();
+    await expect.poll(registered).toEqual(Object.values(OVERLAY_SHORTCUTS));
+    const sendCommand = (command: keyof typeof OVERLAY_SHORTCUTS) => app.evaluate(({ BrowserWindow }, command) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#/overlay'))!;
+      win.webContents.send('shortcut:overlay', command);
+    }, command);
+    await sendCommand('previous');
+    await expect(overlay.getByLabel('回答关键词')).toHaveText(keywords);
+    await expect(page.getByRole('heading', { name: '分析截图' })).toBeVisible();
+    await sendCommand('latest');
+    await expect(overlay.getByRole('heading', { name: '分析截图' })).toBeVisible();
+    await overlay.getByRole('button', { name: '隐藏悬浮窗' }).click();
+    await expect.poll(registered).toEqual([]);
+    expect(requests).toHaveLength(2);
     const exportFile = path.join(directory, 'export.md');
     await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath: file })) as any; }, exportFile);
     await page.getByRole('button', { name: '导出当前会话' }).click();

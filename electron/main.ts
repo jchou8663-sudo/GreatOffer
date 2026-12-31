@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { createPublisher } from '../src/shared/updates';
+import { OVERLAY_SHORTCUTS, type OverlayCommand, type Snapshot } from '../src/shared/types';
 import { probeService } from './core/probes';
 import { Engine, friendlyError } from './core/engine';
 import { Store, exportMarkdown } from './core/store';
@@ -43,6 +44,29 @@ function createMainWindow() {
   });
   loadWindow(mainWindow);
 }
+function syncOverlayVisibility() {
+  const visible = !!overlayWindow?.isVisible() && !overlayWindow.isMinimized();
+  if (engine.state.overlayVisible === visible) return;
+  engine.state.overlayVisible = visible;
+  engine.emit();
+}
+
+// 只有悬浮窗能翻题时才占用全局按键。null 表示未启用，空数组表示按键都被占用。
+function syncOverlayShortcuts(state: Snapshot) {
+  const needed = !quitting && state.overlayVisible && (state.session?.answers.length ?? 0) > 1;
+  if (needed === (state.overlayShortcuts !== null)) return;
+  if (needed) {
+    const commands = Object.keys(OVERLAY_SHORTCUTS) as OverlayCommand[];
+    state.overlayShortcuts = commands.filter(command => globalShortcut.register(OVERLAY_SHORTCUTS[command], () => {
+      if (engine.state.overlayVisible) overlayWindow?.webContents.send('shortcut:overlay', command);
+    }));
+  } else {
+    for (const command of state.overlayShortcuts ?? []) globalShortcut.unregister(OVERLAY_SHORTCUTS[command]);
+    state.overlayShortcuts = null;
+  }
+  engine.state.overlayShortcuts = state.overlayShortcuts;
+}
+
 function toggleOverlay() {
   if (!overlayWindow) {
     const { x, y, width } = screen.getPrimaryDisplay().workArea;
@@ -51,12 +75,15 @@ function toggleOverlay() {
       frame: false, alwaysOnTop: true, backgroundColor: '#1d1d1a', title: '面试工作台 · 参考回答',
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
-    overlayWindow.on('closed', () => { overlayWindow = null; engine.state.overlayVisible = false; engine.emit(); });
+    overlayWindow.on('show', syncOverlayVisibility);
+    overlayWindow.on('hide', syncOverlayVisibility);
+    overlayWindow.on('minimize', syncOverlayVisibility);
+    overlayWindow.on('restore', syncOverlayVisibility);
+    overlayWindow.on('closed', () => { overlayWindow = null; syncOverlayVisibility(); });
     loadWindow(overlayWindow, true);
   } else if (overlayWindow.isVisible()) overlayWindow.hide();
   else overlayWindow.show();
-  engine.state.overlayVisible = overlayWindow?.isVisible() ?? false;
-  engine.emit();
+  syncOverlayVisibility();
 }
 
 const answerAccelerator = 'CommandOrControl+Enter';
@@ -150,6 +177,7 @@ app.whenReady().then(async () => {
     for (const win of [mainWindow, overlayWindow]) if (win && !win.isDestroyed()) win.webContents.send('state:changed', update);
   });
   engine = new Engine(new Store(app.getPath('userData'), codec), state => {
+    syncOverlayShortcuts(state);
     // 全局提问仅按本次采集显式开启，暂停、结束和切换会话时归还快捷键。
     if (!state.captureMode && state.answerShortcut) {
       globalShortcut.unregister(answerAccelerator);

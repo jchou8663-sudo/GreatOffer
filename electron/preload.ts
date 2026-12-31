@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopAPI, StateUpdate } from '../src/shared/types';
+import type { DesktopAPI, OverlayCommand, StateUpdate } from '../src/shared/types';
 
 const api: DesktopAPI = {
   snapshot: () => ipcRenderer.invoke('state:get'),
@@ -36,6 +36,11 @@ const api: DesktopAPI = {
     const listener = () => callback();
     ipcRenderer.on('shortcut:answer', listener);
     return () => ipcRenderer.removeListener('shortcut:answer', listener);
+  },
+  onOverlayShortcut: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, command: OverlayCommand) => callback(command);
+    ipcRenderer.on('shortcut:overlay', listener);
+    return () => ipcRenderer.removeListener('shortcut:overlay', listener);
   },
 };
 contextBridge.exposeInMainWorld('desktop', api);

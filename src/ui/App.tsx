@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, AudioLines, Check, ChevronRight, CircleHelp, Copy, Download, FileText, History, LayoutDashboard, Maximize2, Monitor, PanelTop, Plus, RotateCcw, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Check, ChevronRight, CircleHelp, Copy, Download, FileText, History, LayoutDashboard, Monitor, PanelTop, Plus, RotateCcw, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { api, isDesktop } from '../api';
 import { useAudioControls } from './AudioControls';
 import { SessionLatency, AnswerLatency } from './Latency';
@@ -7,6 +7,7 @@ import { TranscriptPanel } from './TranscriptPanel';
 import { applyUpdate } from '../shared/updates';
 import { emptySnapshot, type StateUpdate, type Snapshot, type Answer } from '../shared/types';
 import { AnswerText } from './Markdown';
+import { Overlay } from './Overlay';
 import { SettingsPage } from './Settings';
 import styles from './App.module.css';
 
@@ -97,15 +98,8 @@ export function App() {
   }
   askRef.current = () => { if (state.answerShortcut && canCut) shortcut(); };
 
-  if (isOverlay) return <div className={styles.overlay}>
-    <header className={styles.overlayHeader}><span><AudioLines size={18} />参考回答</span><div><button aria-label="返回工作台" onClick={() => void api.showMain().catch(onError)}><Maximize2 size={15} /></button><button aria-label="隐藏悬浮窗" onClick={() => void api.toggleOverlay().catch(onError)}><X size={17} /></button></div></header>
-    <div className={styles.overlayBody}>{latest ? <><span className={styles.eyebrow}>{generating ? '正在生成' : state.session?.demo ? '演示内容' : '回答参考'}</span><h2>{latest.question}</h2><AnswerText text={latest.text} streaming={generating} />{latest.error && <p role="alert" className={styles.fieldError}>{latest.error}</p>}</> : <div className={styles.emptyCompact}><Sparkles size={25} /><h2>留一点空间给思考</h2><p>在工作台提问后，参考回答会同步到这里。</p></div>}</div>
-    {(error || state.notice || (state.captureMode && state.audioErrors[preferredSource])) &&
-      <p role="alert" className={styles.fieldError}>{error || state.notice || (state.captureMode && state.audioErrors[preferredSource])}</p>}
-    <footer className={styles.overlayFooter}><span><i className={recording ? styles.liveDot : styles.dot} />{!state.captureMode ? '未采集' : (['system', 'mic'] as const)
-        .filter(s => state.captureMode === 'dual' || s === state.captureMode)
-        .map(s => (s === 'mic' ? '麦克风' : '系统声') + ' · ' + ({ listening: '采集中', connecting: '连接中', error: '断开', idle: '暂停' })[state.asr[s]]).join('  /  ')}</span><button onClick={() => void api.showMain().catch(onError)}>返回工作台 <ArrowUpRight size={14} /></button></footer>
-  </div>;
+  if (isOverlay) return <Overlay key={state.session?.id} state={state} recording={recording}
+    error={error || state.notice || (state.captureMode && state.audioErrors[preferredSource])} onError={onError} />;
 
   return <div className={styles.app}>
     <a className={styles.skipLink} href="#main-content">跳转到主要内容</a>

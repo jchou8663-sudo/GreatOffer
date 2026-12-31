@@ -19,6 +19,7 @@ const browserAPI: DesktopAPI = {
   setCaptureMode: async mode => { if (mode) await desktopOnly(); }, cancelAnswer: async () => {},
   startAudio: desktopOnly, pauseSource: async () => {}, stopAudio: async () => {}, sendAudio: () => {}, captureScreen: desktopOnly,
   toggleOverlay: desktopOnly, showMain: async () => {}, dismissNotice: async () => {}, enableShortcut: desktopOnly, onAnswerShortcut: () => () => {},
+  onOverlayShortcut: () => () => {},
 };
 export const api = window.desktop ?? browserAPI;
 export const isDesktop = !!window.desktop;

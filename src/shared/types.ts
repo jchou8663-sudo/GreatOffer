@@ -34,6 +34,12 @@ export interface InterviewSession {
 }
 export interface SessionSummary { id: string; title: string; startedAt: number; endedAt?: number; answerCount: number; demo?: boolean }
 export interface PendingQuestion { id: string; transcriptId?: string; confirmedAt?: number; question: string; at: number; speechEnd?: number }
+export const OVERLAY_SHORTCUTS = {
+  previous: 'CommandOrControl+Shift+PageUp',
+  next: 'CommandOrControl+Shift+PageDown',
+  latest: 'CommandOrControl+Shift+End',
+} as const;
+export type OverlayCommand = keyof typeof OVERLAY_SHORTCUTS;
 export interface Snapshot {
   revision: number;
   captureMode: CaptureMode | null;
@@ -48,6 +54,7 @@ export interface Snapshot {
   asr: Record<AudioSource, ConnectionStatus>;
   interim: Record<AudioSource, string>;
   overlayVisible: boolean; shortcutRegistered: boolean; notice: string | null;
+  overlayShortcuts: OverlayCommand[] | null;
 }
 export interface AnswerRequest { question: string; image?: string; sessionId?: string; transcriptIds?: string[] }
 export interface StatePatch {
@@ -88,6 +95,7 @@ export interface DesktopAPI {
   showMain(): Promise<void>;
   enableShortcut(enabled: boolean): Promise<void>;
   onAnswerShortcut(callback: () => void): () => void;
+  onOverlayShortcut(callback: (command: OverlayCommand) => void): () => void;
 }
 // 工作台每次只调用一个回答模型。Sonnet 和 Opus 共用默认值，Haiku 对应轻量选项。
 export const ZHIPU = {
@@ -103,5 +111,5 @@ export const emptySnapshot = (): Snapshot => ({
   revision: 0, captureMode: null, audioErrors: { system: '', mic: '' }, queue: [], queuePaused: false, answerShortcut: false,
   platform: 'browser', version: '0.2.0', settings: { ...DEFAULT_SETTINGS }, secretStorage: 'memory',
   session: null, history: [], asr: { system: 'idle', mic: 'idle' }, interim: { system: '', mic: '' },
-  overlayVisible: false, shortcutRegistered: false, notice: null,
+  overlayVisible: false, overlayShortcuts: null, shortcutRegistered: false, notice: null,
 });

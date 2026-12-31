@@ -220,6 +220,20 @@
 .overlayHeader > span { display: flex; align-items: center; gap: 8px; font-size: 12px; }.overlayHeader > span svg { color: var(--accent); }
 .overlayHeader > div { display: flex; -webkit-app-region: no-drag; }.overlayHeader button { width: 40px; color: var(--muted); }
 .overlayBody { padding: 22px; overflow: auto; flex: 1; }.overlayBody > h2 { font-size: 17px; line-height: 1.7; margin: 10px 0 25px; }
+.overlayNav {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  padding: 4px 12px; border-top: 1px solid var(--line); font-size: 12px;
+}
+.overlayNav button { gap: 4px; padding: 0 8px; white-space: nowrap; }
+.overlayNav button:hover:not(:disabled) { background: var(--raised); }
+.overlayNav span { color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+.overlayNav .jumpLatest, .overlayNav .following { margin-left: auto; }
+.overlayNav .jumpLatest { color: var(--accent); }
+.overlayNav .following { padding: 0 8px; }
+@media (max-width: 380px) {
+  .overlayNav { gap: 4px; padding-inline: 8px; }
+  .overlayNav button { padding-inline: 4px; }
+}
 .overlayFooter { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 0 15px; font-size: 11px; color: var(--muted); }.overlayFooter span { display: flex; align-items: center; gap: 7px; }.overlayFooter button { font-size: 11px; }
 .emptyCompact { display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; height: 100%; color: var(--muted); gap: 17px; }.emptyCompact h2 { color: var(--text); }.emptyCompact p { font-size: 12px; }
 @media (hover: hover) {
