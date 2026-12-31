@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type Ref, type SetStateActi
 import { Check, FileUp, LockKeyhole, Save, Undo2 } from 'lucide-react';
 import { api, isDesktop } from '../api';
 import { modelEndpoint, preferencesSchema, settingsSchema } from '../shared/validation';
-import { DEFAULT_SETTINGS, ZHIPU, type SettingsInput, type Preferences, type Snapshot } from '../shared/types';
+import { DEFAULT_SETTINGS, DEEPSEEK, ZHIPU, type SettingsInput, type Preferences, type Snapshot } from '../shared/types';
 import { ServiceSection, SecretInput, type Service } from './ServiceSection';
 import { useSettingsGuard, type SettingsGuard } from './SettingsGuard';
 import { ShortcutSettings } from './ShortcutSettings';
@@ -10,6 +10,11 @@ import styles from './App.module.css';
 import local from './Settings.module.css';
 
 export type ContextDraft = Pick<SettingsInput, 'resume' | 'jobDescription'>;
+const modelPresets = [
+  { baseUrl: ZHIPU.baseUrl, model: ZHIPU.model, label: ZHIPU.model + ' · 默认' },
+  { baseUrl: ZHIPU.baseUrl, model: ZHIPU.lightModel, label: ZHIPU.lightModel + ' · 轻量' },
+  { ...DEEPSEEK, label: 'DeepSeek V4.1 Flash' },
+];
 const fieldSelectors: Record<string, string> = {
   baseUrl: '#base-url', model: '#model', asrModel: '#asr-model',
   llmApiKey: '#llm-key', asrAppKey: '#asr-app-key', asrApiKey: '#asr-token, #asr-key',
@@ -74,9 +79,11 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
     setFeedback('');
     if (errors[key]) setErrors(old => { const next = { ...old }; delete next[key]; return next; });
   };
-  const changedService = modelEndpoint(form.baseUrl) !== modelEndpoint(state.settings.baseUrl);
+  const endpoint = modelEndpoint(form.baseUrl);
+  const changedService = endpoint !== modelEndpoint(state.settings.baseUrl);
   const hasCurrentKey = state.settings.llmKeySet && !changedService;
-  const isZhipu = modelEndpoint(form.baseUrl) === ZHIPU.baseUrl;
+  const isZhipu = endpoint === ZHIPU.baseUrl;
+  const isDeepSeek = endpoint === DEEPSEEK.baseUrl;
   const isAliyun = form.asrProvider === 'aliyun';
   const changedAsr = form.asrProvider !== state.settings.asrProvider;
   const hasAsrKey = state.settings.asrKeySet && !changedAsr;
@@ -137,14 +144,14 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
   }
   function changeService(value: string) {
     // 用户输入了新密钥之后再改地址时，也不能将输入框里的密钥带到其他服务。
-    if (modelEndpoint(value) !== modelEndpoint(form.baseUrl)) {
+    if (modelEndpoint(value) !== endpoint) {
       setLlmKey('');
       setClearLlm(false);
     }
     update('baseUrl', value);
   }
-  function selectZhipu(model: string) {
-    changeService(ZHIPU.baseUrl);
+  function selectPreset({ baseUrl, model }: typeof modelPresets[number]) {
+    changeService(baseUrl);
     update('model', model);
     setErrors(({ baseUrl, model, ...rest }) => rest);
   }
@@ -264,10 +271,10 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
     </> : <>
       <ServiceSection kind="llm" configured={hasCurrentKey} dirty={llmDirty} temporary={temporary}
         busy={busy} onSave={() => void save('llm')}>
-        <div className={styles.modelPresets} role="group" aria-label="智谱预设">
-          {[ZHIPU.model, ZHIPU.lightModel].map(model => <button key={model} type="button" className={styles.secondary}
-            aria-pressed={isZhipu && form.model === model} onClick={() => selectZhipu(model)}>
-            {model} · {model === ZHIPU.model ? '默认' : '轻量'}
+        <div className={styles.modelPresets} role="group" aria-label="回答模型预设">
+          {modelPresets.map(preset => <button key={preset.model} type="button" className={styles.secondary}
+            aria-pressed={endpoint === preset.baseUrl && form.model === preset.model} onClick={() => selectPreset(preset)}>
+            {preset.label}
           </button>)}
         </div>
         <div className={styles.formGrid}>
@@ -279,15 +286,15 @@ export function SettingsPage({ ref, state, contextOnly, target, draft, setDraft,
           </div>
           <div>
             <label htmlFor="model">模型名称</label>
-            <input id="model" required maxLength={120} value={form.model} onChange={e => update('model', e.target.value)} placeholder={ZHIPU.model} />
+            <input id="model" required maxLength={120} value={form.model} onChange={e => update('model', e.target.value)} placeholder={isDeepSeek ? DEEPSEEK.model : ZHIPU.model} />
             {errors.model && <p className={styles.fieldError} role="alert">{errors.model}</p>}
-            <small>截图提问需要所选模型支持图片输入。</small>
+            <small>{isDeepSeek && form.model === DEEPSEEK.model ? '支持截图提问，使用非思考模式优先响应。' : '截图提问需要所选模型支持图片输入。'}</small>
           </div>
         </div>
         {changedService && state.settings.llmKeySet && <p className={styles.fieldError} role="status">服务地址已变更。请填写新服务的密钥，留空保存将清除旧密钥。</p>}
         <label htmlFor="llm-key">API 密钥</label>
         <SecretInput id="llm-key" value={llmKey} onChange={value => { setLlmKey(value); setClearLlm(false); setFeedback(''); }}
-          placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : '输入模型服务的 API Key'} />
+          placeholder={hasCurrentKey ? '已配置，留空保留现有密钥' : isDeepSeek ? '输入 DeepSeek API Key' : '输入模型服务的 API Key'} />
         {hasCurrentKey && <label className={styles.checkLabel}><input type="checkbox" checked={clearLlm}
           onChange={e => { setClearLlm(e.target.checked); setLlmKey(''); setFeedback(''); }} />保存时移除现有模型密钥</label>}
       </ServiceSection>

@@ -67,7 +67,7 @@ export function ServiceSection({ kind, language, configured, dirty, temporary, b
     <div className={styles.sectionHeading}>
       <div>
         <h2><Icon size={18} />{model ? name : '实时语音转写'}</h2>
-        <p>{model ? '选择智谱预设，或填写兼容 OpenAI 的服务地址和模型名称。' : '系统声音和麦克风分别识别。'}</p>
+        <p>{model ? '选择智谱或 DeepSeek 预设，也可填写兼容 OpenAI 的服务地址和模型名称。' : '系统声音和麦克风分别识别。'}</p>
       </div>
       <span className={`${local.badge} ${tone}`} role="status">{status}</span>
     </div>

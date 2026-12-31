@@ -163,12 +163,15 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
     await expect.poll(async () => (await snapshot()).session?.id).toBe(history.id);
     await checkReadOnlyThenStart();
 
-    // 在测试进程中将智谱请求限定到本地模拟服务，杜绝测试密钥外发。
+    // 在测试进程中将两个预设的请求限定到本地模拟服务，杜绝测试密钥外发。
     await app.evaluate((_, origin) => {
       const localFetch = globalThis.fetch;
       globalThis.fetch = async (input, init) => {
         const url = new URL(String(input));
-        if (url.origin !== 'https://open.bigmodel.cn') throw new Error('意外的模型地址');
+        if (url.href === 'https://api.deepseek.com/chat/completions') {
+          const body = JSON.parse(String(init?.body));
+          if (body.model !== 'deepseek-flash' || body.thinking?.type !== 'disabled') throw new Error('DeepSeek 请求配置错误');
+        } else if (url.origin !== 'https://open.bigmodel.cn') throw new Error('意外的模型地址');
         return localFetch(origin + url.pathname, init);
       };
     }, new URL(urlA).origin);
@@ -189,6 +192,31 @@ test('更换服务不会转发旧密钥，切换到演示或历史不会发送�
     await expect.poll(async () => (await snapshot()).session?.answers.at(-1)?.status).toBe('complete');
     await expect(page.getByText('智谱模拟回答', { exact: true })).toBeVisible();
     expect(a.headers).toEqual(['Bearer test-a', 'Bearer test-zhipu']);
+    expect(b.headers).toEqual(['Bearer test-b']);
+
+    await menu.click();
+    await settings.click();
+    await key.fill('unsaved-zhipu');
+    const flash = page.getByRole('button', { name: 'DeepSeek V4.1 Flash' });
+    await flash.click();
+    await expect(flash).toHaveAttribute('aria-pressed', 'true');
+    await expect(address).toHaveValue('https://api.deepseek.com');
+    await expect(page.getByLabel('模型名称', { exact: true })).toHaveValue('deepseek-flash');
+    await expect(key).toHaveValue('');
+    await expect(page.getByRole('button', { name: '测试回答模型连接' })).toBeDisabled();
+    await save();
+    expect((await snapshot()).settings.llmKeySet).toBe(false);
+    await expect(page.evaluate(() => window.desktop!.probe('llm'))).rejects.toThrow(/密钥/);
+    await key.fill('test-deepseek');
+    await save();
+    await page.getByRole('button', { name: '测试回答模型连接' }).click();
+    await expect(page.getByText('连接正常', { exact: true })).toBeVisible();
+    await page.screenshot({ path: 'test-results/settings-deepseek.png' });
+    await workspace.click();
+    await question.fill('DeepSeek 协议测试');
+    await page.getByRole('button', { name: /生成回答/ }).click();
+    await expect.poll(async () => (await snapshot()).session?.answers.at(-1)?.text).toBe('模拟回答');
+    expect(a.headers).toEqual(['Bearer test-a', 'Bearer test-zhipu', 'Bearer test-deepseek', 'Bearer test-deepseek']);
     expect(b.headers).toEqual(['Bearer test-b']);
   } finally {
     await application?.close().catch(() => {});

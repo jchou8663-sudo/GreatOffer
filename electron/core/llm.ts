@@ -1,5 +1,5 @@
 import { modelEndpoint } from '../../src/shared/validation';
-import { ZHIPU, type AnswerRequest, type InterviewSession, type Settings } from '../../src/shared/types';
+import { DEEPSEEK, ZHIPU, type AnswerRequest, type InterviewSession, type Settings } from '../../src/shared/types';
 export { isQuestion } from './questions';
 
 export class TruncatedAnswerError extends Error {
@@ -93,6 +93,8 @@ export async function streamAnswer(
   // 按完整地址选择协议，避免改变使用 GLM 模型名的自定义 Chat Completions 网关。
   const base = modelEndpoint(settings.baseUrl);
   const anthropic = base === ZHIPU.baseUrl;
+  // 官方 Flash 默认开启思考。实时回答与自检优先返回正文，其他模型和兼容网关保持各自默认行为。
+  const deepSeekFlash = base === DEEPSEEK.baseUrl && settings.model === DEEPSEEK.model;
   // 自检只请求固定的 OK，不能让面试格式覆盖自检指令。
   const prompt = purpose === 'probe' ? { messages: [{ role: 'user', content: request.question }] }
     : anthropic ? anthropicMessages(settings, session, request)
@@ -104,7 +106,10 @@ export async function streamAnswer(
       Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
       ...(anthropic && { 'anthropic-version': '2023-06-01' }),
     },
-    body: JSON.stringify({ model: settings.model, ...prompt, stream: true, max_tokens: 1800 }),
+    body: JSON.stringify({
+      model: settings.model, ...prompt, stream: true, max_tokens: 1800,
+      ...(deepSeekFlash && { thinking: { type: 'disabled' } }),
+    }),
     signal: requestSignal,
   });
   if (!response.ok) {

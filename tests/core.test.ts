@@ -12,7 +12,7 @@ import { Engine } from '../electron/core/engine';
 import { readSSE, streamAnswer, buildMessages, isQuestion } from '../electron/core/llm';
 import { DeepgramConnection } from '../electron/core/asr';
 import { readResume } from '../electron/import-resume';
-import { DEFAULT_SETTINGS, type InterviewSession } from '../src/shared/types';
+import { DEFAULT_SETTINGS, DEEPSEEK, type InterviewSession } from '../src/shared/types';
 import { answerSchema, endpointSchema } from '../src/shared/validation';
 import { pdfFixture } from './pdf-fixture';
 
@@ -53,6 +53,29 @@ describe('streaming answer protocol', () => {
     expect(requestBody.messages[0].content).toMatch(/第一行.*关键词.* · .*\n.*口语化回答/);
     expect(requestBody.messages[1].content).toContain('负责订单模块');
     expect(requestBody.messages.at(-1).content).toBe('如何实现幂等性？'); expect(requestBody.stream).toBe(true);
+  });
+  it('DeepSeek Flash 使用官方模型标识并发送截图，关闭思考只作用于官方 Flash', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response('data: {"choices":[{"delta":{"reasoning_content":"忽略"}}]}\n\ndata: {"choices":[{"delta":{"content":"截图回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    const image = 'data:image/jpeg;base64,YQ==';
+    const ask = async (baseUrl: string, model: string) => {
+      const chunks: string[] = [];
+      await streamAnswer({ ...DEFAULT_SETTINGS, baseUrl, model }, 'fake-token', session(),
+        { question: '请分析截图', image }, new AbortController().signal, part => chunks.push(part));
+      expect(chunks).toEqual(['截图回答']);
+      return new Request(...fetch.mock.calls.at(-1)!);
+    };
+    const request = await ask(DEEPSEEK.baseUrl + '/', DEEPSEEK.model);
+    expect(request.url).toBe('https://api.deepseek.com/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer fake-token');
+    expect(request.headers.has('anthropic-version')).toBe(false);
+    const body = await request.json();
+    expect(body).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'disabled' } });
+    expect(body.messages.at(-1).content).toContainEqual({ type: 'image_url', image_url: { url: image } });
+    const gateway = await ask('https://gateway.example/v1', DEEPSEEK.model);
+    expect(await gateway.json()).not.toHaveProperty('thinking');
+    const other = await ask(DEEPSEEK.baseUrl, 'another-model');
+    expect(await other.json()).not.toHaveProperty('thinking');
   });
   it('reports a truncated stream and never marks an empty response complete', async () => {
     const chat = { ...DEFAULT_SETTINGS, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' };
